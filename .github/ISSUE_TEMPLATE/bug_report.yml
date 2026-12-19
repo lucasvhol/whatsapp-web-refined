@@ -1,0 +1,35 @@
+name: Something broke
+description: A feature stopped working, usually after a WhatsApp Web update
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        WhatsApp Web changes its markup a few times a year. The fastest fix comes from a screenshot of the broken part and the element in DevTools (right-click, Inspect).
+  - type: input
+    id: version
+    attributes:
+      label: Script version
+      description: Tampermonkey dashboard, or the @version line of the script
+      placeholder: 0.12.0
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and userscript manager
+      placeholder: Chrome 143, Tampermonkey 5.4
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what you got instead. Which setting is involved, if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots and DevTools
+      description: Hide personal chats before uploading. A screenshot of the element and its parents in DevTools helps the most.

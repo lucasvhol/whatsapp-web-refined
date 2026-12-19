@@ -1,0 +1,195 @@
+<div align="center">
+
+<img src="assets/icon.svg" alt="WhatsApp Web Refined icon" width="112" height="112">
+
+# WhatsApp Web Refined
+
+**A calmer, faster-feeling WhatsApp Web. Refined theme, smarter layout, better media, smoother motion.**
+
+[![CI](https://github.com/lucasvhol/whatsapp-web-refined/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasvhol/whatsapp-web-refined/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/lucasvhol/whatsapp-web-refined?color=14b8a6)](LICENSE)
+[![Userscript](https://img.shields.io/badge/Tampermonkey-install-21c063)](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js)
+[![Last commit](https://img.shields.io/github/last-commit/lucasvhol/whatsapp-web-refined?color=0b7a64)](https://github.com/lucasvhol/whatsapp-web-refined/commits/main)
+
+[Install](#quick-install) · [What changes](#what-changes) · [Shortcuts](#keyboard-shortcuts) · [Settings](#settings) · [Known limitations](#known-limitations) · [Troubleshooting](#troubleshooting) · [Development](#development)
+
+</div>
+
+---
+
+WhatsApp Web Refined is a userscript that reworks how WhatsApp Web looks and feels without touching how it works. It re-skins the app through WhatsApp's own design tokens, smooths out the animations that stutter, borrows the best ideas from Telegram, and fixes the small daily annoyances: the media viewer, the gallery, voice note speeds, the archive row, the clutter in the left bar.
+
+Every change is a switch in a settings page that opens inside WhatsApp, next to its own settings. Nothing leaves your browser: the script makes no network requests and stores its settings in your userscript manager.
+
+## Quick install
+
+1. Install a userscript manager. [Tampermonkey](https://www.tampermonkey.net/) is tested, Violentmonkey should work.
+2. On Chrome or Edge, turn on **Allow user scripts** for Tampermonkey in `chrome://extensions` → **Details**.
+3. Open the script and press **Install**:
+
+   **[Install WhatsApp Web Refined](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js)**
+
+4. Reload [web.whatsapp.com](https://web.whatsapp.com/).
+
+Tampermonkey checks this repository for updates on its own.
+
+> [!TIP]
+> Want it to feel like a desktop app? In Chrome or Edge, open WhatsApp Web and choose **Install page as app**. You get a separate window and a taskbar icon, and the script runs there too. The official Windows app is the same page inside WebView2, but it does not load userscripts.
+
+## What changes
+
+| | Area | What you get |
+|---|---|---|
+| 🎨 | **Theme** | Refined dark palette with your own background, text, accent and bubble colors. Fainter or no wallpaper doodles. Any installed font, with a custom font field. |
+| 💬 | **Bubbles** | Corner radius, tighter corner on a group's first bubble, borders, shadows, filled, tinted or outlined sent messages, larger text, extra padding, time on hover only, max bubble width. |
+| 🪄 | **Telegram layout** | Optional one-sided chat with every message on the left and avatars beside each group. Double-click a message to reply. |
+| 🧭 | **Left bar** | Visible, auto hide at the screen edge, or hidden with a small dock for the sections you pick. Hide Status, Channels, Communities and Meta AI individually. |
+| 🏷️ | **Chat list** | Filter chips as pills, compact pills, tabs or hidden, with individual chips hidden. Archive as a row, a compact row, or a small icon in the top bar, left bar or filter bar. |
+| 🖼️ | **Media viewer** | Blurred or translucent backdrop, controls that hide when idle, trimmed toolbar, sliding transitions between photos, a centered thumbnail strip. |
+| 🎬 | **Video** | Plays when opened, loops clips up to 30 seconds, remembers volume and speed, speed button, YouTube-style keys. |
+| 🎙️ | **Voice notes** | The speed button opens a menu from 0.5× to 3× instead of cycling, and your choice is remembered. |
+| 🗂️ | **Media gallery** | Compact layout, centered or as a side panel, with adjustable thumbnail size. A floating date label while scrolling, single-line date headers, captions on hover. |
+| ✨ | **Motion** | New messages slide in, chats fade in when you switch, search results cascade, photos sharpen as they download, the reply preview slides up. Popups lose their wobble, and drawers open with a single reflow instead of nine. |
+| ⚙️ | **Settings page** | A **WhatsApp Refined** entry in WhatsApp's own settings, plus a floating panel on Alt+Shift+W, with search and tabs. |
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Alt` + `Shift` + `W` | Open or close the settings panel |
+| `Ctrl` + `K` | Search chats |
+| `Ctrl` + `F` | Search inside the open chat |
+| `Alt` + `↑` / `↓` | Previous or next chat in the list |
+| `Alt` + `1` … `7` | Switch sections of the left bar |
+| `Alt` + `A` | Open archived chats |
+| `Alt` + `PgUp` / `PgDn` | Previous or next filter chip |
+| Double-click a message | Reply to it |
+
+With a video open in the viewer:
+
+| Keys | Action |
+|---|---|
+| `K` | Play or pause |
+| `J` / `L` | Back or forward 5 seconds, 10 with `Shift` |
+| `M` | Mute |
+| `F` | Fullscreen |
+| `<` / `>` | Slower or faster |
+| `0` … `9` | Jump to 0 % … 90 % |
+| `↑` / `↓` | Volume |
+| `←` / `→`, `Home` / `End` | Previous or next item, first or last |
+
+Every shortcut group can be turned off in the settings.
+
+## Settings
+
+Open **Settings → WhatsApp Refined** inside WhatsApp, or press `Alt` + `Shift` + `W`. Changes apply instantly, and the search box finds any option by name.
+
+| Tab | Contains |
+|---|---|
+| **Theme** | Colors, wallpaper doodles, interface font, message text size |
+| **Chat** | Bubbles, layout, avatars, widths, message motion, voice notes, shortcuts |
+| **Sidebar** | Left bar mode, dock items, section shortcuts, hidden sections |
+| **List** | Filter chip style and hidden chips, archive placement |
+| **Viewer** | Media viewer, video, media gallery |
+| **Motion** | Interface animations, popup polish, reflow and easing controls |
+
+Settings live in Tampermonkey's storage, so they survive logging out of WhatsApp, which clears the site's own storage.
+
+## Compatibility
+
+| Platform | Support |
+|---|---|
+| Chrome, Edge, Brave with Tampermonkey | ✅ Tested |
+| Firefox with Tampermonkey or Violentmonkey | ⚠️ Should work, untested. Needs CSS anchor positioning for a few floating buttons. |
+| Installed web app (Chrome or Edge) | ✅ Same as the browser |
+| WhatsApp for Windows (WebView2) | ❌ Does not load userscripts |
+| Safari | ❌ Untested |
+
+## Known limitations
+
+- **WhatsApp changes often.** The script targets stable hooks such as `data-testid` attributes, ids and icon names, never hashed class names. A release can still rename one, and a feature stops matching until it is updated.
+- **Media gallery.** WhatsApp always shows 5 columns. The compact layout makes the gallery narrower so tiles get smaller and more fit on screen, instead of adding columns.
+- **Date headers in the gallery.** WhatsApp reserves a fixed height for them, so they can be restyled but not made shorter.
+- **Double-click to reply.** It opens the message menu out of sight and picks **Reply**. Double-clicking to select a word inside a message no longer selects it while this is on.
+- **Alt + ↑ / ↓.** It follows the chat list as rendered, so it moves within the current filter or search results.
+- **Language.** Labels in the settings page are in English. WhatsApp itself stays in your language.
+
+## Troubleshooting
+
+<details>
+<summary><b>Nothing changes after installing</b></summary>
+
+<br>
+
+On Chrome or Edge, check that **Allow user scripts** is on for Tampermonkey in `chrome://extensions` → **Details**, and that the script is enabled in the Tampermonkey dashboard. Reload WhatsApp afterward.
+
+</details>
+
+<details>
+<summary><b>The settings page does not open</b></summary>
+
+<br>
+
+Press `Alt` + `Shift` + `W`, or use the Tampermonkey menu → **Settings**. If neither works, the script hit an error. Tampermonkey hides those from the page console, so open the Tampermonkey dashboard, check for an update, and [open an issue](https://github.com/lucasvhol/whatsapp-web-refined/issues/new/choose) if it persists.
+
+</details>
+
+<details>
+<summary><b>A feature stopped working after a WhatsApp update</b></summary>
+
+<br>
+
+WhatsApp probably renamed something. Right-click the broken part, choose **Inspect**, and [open an issue](https://github.com/lucasvhol/whatsapp-web-refined/issues/new/choose) with a screenshot of the element and its parents in DevTools. Hide personal chats before uploading.
+
+</details>
+
+<details>
+<summary><b>Start over with the default settings</b></summary>
+
+<br>
+
+Open the settings panel and press **Reset all** at the bottom.
+
+</details>
+
+<details>
+<summary><b>Uninstall</b></summary>
+
+<br>
+
+Remove the script in the Tampermonkey dashboard and reload WhatsApp. Everything returns to normal on the next load.
+
+</details>
+
+## Development
+
+The script is a single file with no build step. Tests run it the way Tampermonkey does, in strict mode at document start, inside [jsdom](https://github.com/jsdom/jsdom).
+
+```bash
+npm install
+npm test          # syntax check plus smoke tests (CI runs this)
+```
+
+| Path | Purpose |
+|---|---|
+| `whatsapp-web-refined.user.js` | The userscript, also the install and update URL |
+| `tests/smoke.test.mjs` | Boots the script in jsdom, checks the header, the stylesheet, the settings panel and settings migration |
+| `assets/` | Project icon, SVG source and the PNG used by Tampermonkey |
+| `.github/workflows/ci.yml` | Runs the tests on every push and pull request |
+| `CHANGELOG.md` | Version history |
+
+To try a change, paste the file into a new Tampermonkey script, or point Tampermonkey at your local file with **Allow access to file URLs** turned on.
+
+Rules for contributors:
+
+- Hook into stable attributes only: `data-testid`, ids, roles and svg `<title>` icon names. Never hashed class names or `@keyframes` names, which change with every WhatsApp release.
+- Prefer icon names over `aria-label` text, which changes with the UI language.
+- Animate with `opacity`, `translate` and `scale`. WhatsApp positions list rows with `transform`, and the independent properties compose with it.
+- Anything a feature adds to the page lives in its own shadow root.
+- Bump `@version` in the header and `version` in `package.json` together, and add a line to the changelog.
+
+## License
+
+[MIT](LICENSE) © 2026 lucasvhol
+
+WhatsApp is a trademark of WhatsApp LLC. This project is not affiliated with or endorsed by WhatsApp or Meta.

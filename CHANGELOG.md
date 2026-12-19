@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## 0.12.0 - 2026-12-18
+
+### Added
+
+- Search results and filter switches cascade in, animating only rows that are new.
+- Downloaded photos sharpen in, and download spinners pop in instead of appearing at full size.
+- The reply preview slides up above the composer.
+- Double-click a message to reply.
+- Alt+↑ and Alt+↓ open the previous and next chat in the list.
+- Ctrl+K focuses the chat search, Ctrl+F opens search inside the current chat.
+- Hovering a message time shows the full date.
+
+## 0.11.1 - 2026-12-18
+
+### Fixed
+
+- The settings panel did not open in strict mode, from any entry point.
+- The profile button was tagged as Media when WhatsApp showed a placeholder icon, and Calls was not tagged when it appeared late. Tags now refresh every two seconds.
+
+## 0.11.0 - 2026-12-18
+
+### Added
+
+- Compact media gallery, centered or as a side panel, with a thumbnail size slider.
+- Floating date label while scrolling the gallery, and single-line date headers.
+
+## 0.10.0 - 2026-12-18
+
+### Added
+
+- "WhatsApp Refined" entry in WhatsApp's own settings, opening the panel as a native-looking page.
+
+### Changed
+
+- Redesigned settings panel with WhatsApp's colors, search, tabs and hints. Option labels no longer get cut off.
+
+## 0.1.0 to 0.9.0 - 2026-12
+
+Initial development: motion smoothing, refined dark theme, typography and density, left bar and filter chip modes, archive placements, dock, bubble styling, Telegram-style one-sided layout with avatars, media viewer improvements, video controls, speed menus for voice notes and videos, and message animations.
+
