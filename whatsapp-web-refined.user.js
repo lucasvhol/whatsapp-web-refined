@@ -1,0 +1,2312 @@
+// ==UserScript==
+// @name         WhatsApp Web Refined
+// @namespace    https://github.com/lucasvhol
+// @version      0.12.0
+// @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
+// @author       lucasvhol
+// @license      MIT
+// @homepageURL  https://github.com/lucasvhol/whatsapp-web-refined
+// @supportURL   https://github.com/lucasvhol/whatsapp-web-refined/issues
+// @updateURL    https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js
+// @downloadURL  https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js
+// @icon         https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/assets/icon-64.png
+// @match        https://web.whatsapp.com/*
+// @run-at       document-start
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// ==/UserScript==
+
+/*
+ * How it hooks into WhatsApp (verified on the live client, Dec 2026)
+ *
+ * Theme      WA's UI reads ~200 semantic `--WDS-*` design tokens defined once at :root.
+ *            Overriding them there with !important re-skins the whole app, costs no
+ *            extra layout, and survives deploys because the token names are not hashed.
+ * Hooks      Only stable attributes are used: ids (#app, #side, #main, #pane-side),
+ *            data-testid (msg-container, conv-msg-*, tail-in/out, navbar-primary-section,
+ *            conversation-background-*), data-navbar-item-index and ARIA roles.
+ *            StyleX class names and keyframe names rotate per deploy, so nothing targets them.
+ * Motion     Animations are classified at runtime by what their keyframes animate.
+ *            The right drawer's margin animation (9 relayouts of the conversation pane
+ *            per open) is held at its first frame so the pane reflows once; transform
+ *            enter animations get an expo-out curve.
+ * Storage    Settings live in GM storage, not localStorage, because logging out of
+ *            WhatsApp Web wipes the origin's storage.
+ *
+ * Sidebar  The navbar is the <header> holding data-testid="navbar-primary-section"
+ *          (a second header shares its testid, so it is matched by content). Its buttons
+ *          still respond to .click() while hidden, which powers the Alt+1..7 shortcuts.
+ * Filters  Chips are buttons #all-filter, #label_item_<n>, #new-filter, each wrapped in a
+ *          <span>; the active one carries aria-pressed="true".
+ * Popups   No popup produced a long frame in profiling; the work there is visual. Menu
+ *          surfaces get a border and real shadow (WA's 10% shadow is invisible on dark),
+ *          and the 1.01 scale overshoot in their enter keyframes is removed.
+ *
+ * Bubbles  The visible bubble is the first <div> inside data-testid="msg-container" (the
+ *          container itself is transparent). Sent messages are the only ones whose
+ *          msg-meta holds an aria-labelled status tick, which is the direction hook.
+ * Viewer   data-testid="media-viewer-modal" plus a sibling thumbnail bar ([role=list]).
+ *          Both are tagged with data-wr-* attributes when the viewer opens, detected
+ *          through the same animationstart listener used for motion (no MutationObserver).
+ * Archive  The button is a direct child of #pane-side, outside the virtualized rows, so it
+ *          can be restyled or hidden safely. "Icon" mode draws our own button anchored to
+ *          the filter row with CSS anchor positioning and forwards clicks to the native one,
+ *          because #pane-side clips anything moved out of it.
+ *
+ * Known limit: chat list rows are virtualized with a JS-computed fixed height (76px),
+ * so their height cannot change from CSS. Compact mode tightens the conversation instead.
+ */
+
+(() => {
+  'use strict';
+
+  /* ───────────────────────── settings ───────────────────────── */
+
+  const STORE_KEY = 'wa-refined-settings';
+
+  const DEFAULTS = Object.freeze({
+    themeEnabled: true,
+    background: '#0f1112',
+    text: '#e6e9eb',
+    accent: '#21c063',
+    bubbleIn: '#1b1e20',
+    bubbleOut: '#163d31',
+    wallpaperDoodles: 3.5,        // % opacity, 0 removes the layer entirely
+    font: '"Segoe UI Variable Text", system-ui, sans-serif',
+    fontCustom: '',
+    panelTab: 'theme',
+    bubbleRadius: 12,             // 0 keeps WhatsApp's tailed bubbles
+    compactMessages: true,
+    maxContentWidth: 960,
+    bubbleGroupCorner: true,      // smaller corner on the first bubble of a group, where the tail was
+    bubbleBorderIn: 0,            // px
+    bubbleBorderOut: 0,           // px
+    bubbleBorderAlpha: 8,         // % of text color
+    bubbleShadow: 'soft',         // none | soft | raised
+    sentStyle: 'filled',          // filled | tinted | outlined
+    messageFontSize: 14,          // px, WA default is 13
+    bubblePadding: 0,             // extra px inside text bubbles
+    metaOnHover: false,
+    chatLayout: 'classic',        // classic | onesided (Telegram style, everything on the left)
+    chatAvatars: true,            // avatar beside the first bubble of each group, in onesided layout
+    bubbleMaxWidth: 0,            // px cap on bubble width, 0 keeps WA's 65%
+    viewerBackdrop: 'blur',       // opaque | translucent | blur
+    viewerImmersive: true,
+    viewerTrimIcons: true,
+    viewerSmoothNav: true,
+    viewerStrip: 'centered',      // centered | compact | hidden | default
+    videoAutoplay: true,
+    videoLoopShort: true,         // loop clips up to 30 s, like GIFs
+    videoRemember: true,          // keep volume and speed between videos
+    videoKeys: true,              // K, J/L, M, F, < >, 0-9 while a video is open
+    videoVolume: null,            // remembered state, not shown in the panel
+    videoRate: 1,
+    videoSpeedMenu: true,         // speed pill on videos in the viewer
+    voiceSpeedMenu: true,         // speed button on voice notes opens a menu
+    voiceRate: null,              // chosen voice note speed, null = WhatsApp's own
+    msgAnim: 'slide',             // off | fade | slide | pop, for new messages
+    chatOpenAnim: true,
+    listReveal: true,             // search results and filter switches cascade in
+    mediaReveal: true,            // downloaded photos sharpen in, spinners pop
+    composerReveal: true,         // reply preview slides up
+    dblClickReply: true,          // double-click a message to reply (Telegram)
+    chatSwitchKeys: true,         // Alt+Up/Down previous/next chat
+    searchKeys: true,             // Ctrl+K chat search, Ctrl+F search in chat
+    fullDateTooltip: true,        // hover a message time for the full date
+    hubCaptionsOnHover: true,     // Media gallery: names and details only on hover
+    hubLayout: 'centered',        // 'default' | 'centered' | 'side' (compact gallery sized to the tile size)
+    hubTile: 120,                 // px per thumbnail in the compact gallery (WhatsApp always shows 5 columns)
+    hubDatePill: true,            // floating "which period am I in" label while scrolling
+    hubTidyHeaders: true,         // single-line date headers
+    archiveMode: 'title',         // default | compact | title | side | filters | hidden
+    archiveShortcut: true,        // Alt+A
+    hideStatus: false,
+    hideChannels: true,
+    hideCommunities: true,
+    hideMetaAI: true,
+    hideDownloadBanner: true,
+    navMode: 'default',           // default | autohide | hidden
+    navShortcuts: true,           // Alt+1..7
+    navDock: true,                // bottom-left dock with the sections below, while the left bar is hidden
+    dockChats: true,
+    dockCalls: true,
+    dockStatus: false,
+    dockMedia: true,
+    dockProfile: true,
+    filterMode: 'default',        // default | compact | tabs | hidden
+    hiddenFilters: [],            // chip ids, e.g. "label_item_7"
+    filterShortcuts: true,        // Alt+PageUp / Alt+PageDown
+    popupPolish: true,
+    holdLayoutAnimations: true,
+    smoothEnterMotions: true,
+  });
+
+  const SHADOWS = {
+    none: [],
+    soft: ['0 1px 2px rgba(0, 0, 0, .3)'],
+    raised: ['0 1px 2px rgba(0, 0, 0, .35)', '0 6px 16px -6px rgba(0, 0, 0, .45)'],
+  };
+  const CHAT_LAYOUTS = [['Classic', 'classic'], ['One side (Telegram)', 'onesided']];
+  const SHADOW_OPTIONS = [['None', 'none'], ['Soft', 'soft'], ['Raised', 'raised']];
+  const SENT_STYLES = [['Filled', 'filled'], ['Tinted', 'tinted'], ['Outlined', 'outlined']];
+  const BACKDROPS = [['Opaque', 'opaque'], ['Translucent', 'translucent'], ['Blur', 'blur']];
+  const HUB_LAYOUTS = [['Original', 'default'], ['Compact, centered', 'centered'], ['Compact, side panel', 'side']];
+  const STRIP_MODES = [['Centered', 'centered'], ['Centered, small', 'compact'], ['Original', 'default'], ['Hidden', 'hidden']];
+  const LOOP_MAX_S = 30;
+  const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  const WA_VOICE_PRESETS = [1, 1.5, 2];
+  const fmtRate = (r) =>
+    // WA's own UI language, so the label matches its "2,0×" style in Portuguese
+    new Intl.NumberFormat(document.documentElement.lang || navigator.language, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 2,
+    }).format(r) + '×';
+  const MSG_ANIM_OPTIONS = [['Off', 'off'], ['Fade', 'fade'], ['Slide up', 'slide'], ['Pop', 'pop']];
+  const ARCHIVE_MODES = [
+    ['Row', 'default'],
+    ['Compact row', 'compact'],
+    ['Top bar icon', 'title'],
+    ['Left bar icon', 'side'],
+    ['Filter bar icon', 'filters'],
+    ['Hidden', 'hidden'],
+  ];
+  const ICON_PLACES = new Set(['title', 'side', 'filters']);
+  const VIEWER_TRIM = new Set(['wds-ic-chat', 'ic-grade', 'ic-push-pin', 'ic-mood']);
+
+  const NAV_MODES = [['Visible', 'default'], ['Auto hide', 'autohide'], ['Hidden', 'hidden']];
+  const FILTER_MODES = [['Pills', 'default'], ['Compact pills', 'compact'], ['Tabs', 'tabs'], ['Hidden', 'hidden']];
+
+  // WhatsApp ships its own "Roboto Variable" web font, so "default" is Roboto and there is
+  // no separate Roboto option. The rest are local fonts, offered only when installed.
+  const CUSTOM_FONT = '__custom__';
+  const FONT_CANDIDATES = [
+    ['Segoe UI Variable', 'Segoe UI Variable Text'],
+    ['Segoe UI (classic)', 'Segoe UI'],
+    ['Inter', 'Inter'],
+    ['Inter Variable', 'Inter Variable'],
+    ['IBM Plex Sans', 'IBM Plex Sans'],
+    ['Source Sans 3', 'Source Sans 3'],
+    ['Open Sans', 'Open Sans'],
+    ['Nunito Sans', 'Nunito Sans'],
+    ['Noto Sans', 'Noto Sans'],
+    ['Lato', 'Lato'],
+    ['Fira Sans', 'Fira Sans'],
+    ['Ubuntu', 'Ubuntu'],
+    ['Calibri', 'Calibri'],
+    ['Verdana', 'Verdana'],
+    ['Tahoma', 'Tahoma'],
+    ['Georgia (serif)', 'Georgia'],
+    ['Cascadia Code (mono)', 'Cascadia Code'],
+    ['JetBrains Mono', 'JetBrains Mono'],
+  ];
+  const stackFor = (family) => `"${family}", system-ui, sans-serif`;
+
+  // Local font detection: text set in "<font>, <fallback>" measures differently from the
+  // bare fallback only if <font> exists. Two fallbacks rule out a coincidental match.
+  let installedFonts = null;
+  function detectFonts() {
+    if (installedFonts) return installedFonts;
+    const ctx = document.createElement('canvas').getContext('2d');
+    const sample = 'mmmmmmmmmmlli WQ@#%&0123456789';
+    const width = (font) => ((ctx.font = `32px ${font}`), ctx.measureText(sample).width);
+    const base = ['monospace', 'serif'].map((f) => [f, width(f)]);
+    installedFonts = FONT_CANDIDATES.filter(([, family]) => base.some(([f, w]) => width(`"${family}", ${f}`) !== w));
+    return installedFonts;
+  }
+  function fontOptions() {
+    const opts = [['Default (Roboto)', '']];
+    for (const [name, family] of detectFonts()) opts.push([name, stackFor(family)]);
+    // keep a saved font that is no longer detected selectable instead of silently dropping it
+    if (settings.font && settings.font !== CUSTOM_FONT && !opts.some(([, v]) => v === settings.font)) {
+      opts.push([settings.font.split(',')[0].replace(/"/g, '') + ' (saved)', settings.font]);
+    }
+    opts.push(['Custom…', CUSTOM_FONT]);
+    return opts;
+  }
+
+  const load = () => {
+    try {
+      const raw = GM_getValue(STORE_KEY, null);
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const merged = { ...DEFAULTS, ...(parsed ?? {}) };
+      if (merged.archiveMode === 'icon') merged.archiveMode = 'title'; // 0.4.0 value
+      if (!['theme', 'chat', 'sidebar', 'list', 'viewer', 'motion'].includes(merged.panelTab)) merged.panelTab = 'theme';
+      if (/^"Roboto Variable"/.test(merged.font)) merged.font = ''; // 0.5 "Roboto" was WA's own font
+      if (merged.font === '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif') merged.font = DEFAULTS.font;
+      return merged;
+    } catch {
+      return { ...DEFAULTS };
+    }
+  };
+  const save = (s) => GM_setValue(STORE_KEY, JSON.stringify(s));
+
+  let settings = load();
+
+  /* ───────────────────────── color utils ───────────────────────── */
+
+  const hexToRgb = (hex) => {
+    const h = hex.replace('#', '');
+    const n = parseInt(h.length === 3 ? [...h].map((c) => c + c).join('') : h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const rgbToHex = (rgb) => '#' + rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const mix = (a, b, t) => rgbToHex(hexToRgb(a).map((v, i) => v + (hexToRgb(b)[i] - v) * t));
+  const alpha = (hex, a) => `rgba(${hexToRgb(hex).join(', ')}, ${a})`;
+
+  /* ───────────────────────── stylesheet ───────────────────────── */
+
+  function themeTokens(s) {
+    const bg = s.background;
+    const elevated = mix(bg, '#ffffff', 0.04);
+    const elevatedEmph = mix(bg, '#ffffff', 0.075);
+    const accentDeem = mix(s.accent, bg, 0.8);
+
+    const t = {
+      // surfaces
+      'background-wash-plain': bg,
+      'background-wash-inset': bg,
+      'surface-default': bg,
+      'background-elevated-wash-plain': elevated,
+      'background-elevated-wash-inset': elevated,
+      'surface-elevated-default': elevated,
+      'surface-emphasized': elevated,
+      'surface-elevated-emphasized': elevatedEmph,
+      'surface-highlight': alpha(s.text, 0.06),
+      'surface-pressed': alpha(s.text, 0.12),
+      // chat
+      'systems-chat-background-wallpaper': mix(bg, '#000000', 0.3),
+      'systems-chat-foreground-wallpaper': alpha('#ffffff', s.wallpaperDoodles / 100),
+      'systems-chat-surface-composer': elevatedEmph,
+      'systems-chat-surface-tray': bg,
+      'systems-bubble-surface-incoming': s.bubbleIn,
+      'systems-bubble-surface-outgoing': s.bubbleOut,
+      'systems-bubble-surface-system': elevated,
+      'systems-bubble-surface-business': elevated,
+      'systems-bubble-surface-e2e': elevated,
+      'systems-bubble-content-deemphasized': alpha(s.text, 0.58),
+      // text and lines
+      'content-default': s.text,
+      'content-action-default': s.text,
+      'content-deemphasized': alpha(s.text, 0.58),
+      'lines-divider': alpha(s.text, 0.06),
+      'lines-outline-deemphasized': alpha(s.text, 0.07),
+      // accent and the raw green scale WA uses for badges and chips
+      'accent': s.accent,
+      'accent-deemphasized': accentDeem,
+      'content-action-emphasized': s.accent,
+      'content-external-link': s.accent,
+      'persistent-always-branded': s.accent,
+      'components-filter-surface-selected': accentDeem,
+      'green-400': mix(s.accent, '#ffffff', 0.08),
+      'green-450': s.accent,
+      'green-500': mix(s.accent, '#000000', 0.12),
+      'green-800': accentDeem,
+    };
+
+    const wds = Object.entries(t).map(([k, v]) => `--WDS-${k}: ${v} !important;`);
+    const legacy = [
+      `--input-border-active: ${s.accent} !important;`,
+      `--button-alternative: ${s.accent} !important;`,
+      `--ptt-draft-thumb: ${s.accent} !important;`,
+      `--bubble-meta: ${alpha(s.text, 0.55)} !important;`,
+      `--bubble-meta-icon: ${alpha(s.text, 0.55)} !important;`,
+    ];
+    return `:root {\n  ${[...wds, ...legacy].join('\n  ')}\n}`;
+  }
+
+  function bubbleCss(s) {
+    const C = '#main [data-testid="msg-container"]';
+    const SENT = '[data-testid="msg-meta"] [aria-label]';
+    const SURF = `${C} > div:first-of-type`;
+    const OUT = `${C}:has(${SENT}) > div:first-of-type`;
+    const IN = `${C}:not(:has(${SENT})) > div:first-of-type`;
+    const css = [];
+
+    if (s.bubbleRadius > 0) {
+      css.push(`${SURF} { border-radius: ${s.bubbleRadius}px !important; }
+#main :is([data-testid="tail-in"], [data-testid="tail-out"]) { display: none !important; }`);
+      if (s.bubbleGroupCorner) {
+        const r = Math.min(4, s.bubbleRadius);
+        css.push(`${C}:has(> [data-testid="tail-in"]) > div:first-of-type { border-top-left-radius: ${r}px !important; }
+${C}:has(> [data-testid="tail-out"]) > div:first-of-type { border-top-right-radius: ${r}px !important; }`);
+      }
+    }
+
+    const line = alpha(s.text, s.bubbleBorderAlpha / 100);
+    const drop = SHADOWS[s.bubbleShadow] ?? [];
+    const inShadow = [...(s.bubbleBorderIn > 0 ? [`inset 0 0 0 ${s.bubbleBorderIn}px ${line}`] : []), ...drop];
+    let outBorder = s.bubbleBorderOut > 0 ? `inset 0 0 0 ${s.bubbleBorderOut}px ${line}` : null;
+    if (s.sentStyle === 'outlined') outBorder = `inset 0 0 0 ${Math.max(1.5, s.bubbleBorderOut)}px ${alpha(s.accent, 0.55)}`;
+    const outShadow = [...(outBorder ? [outBorder] : []), ...(s.sentStyle === 'outlined' ? [] : drop)];
+    css.push(`${IN} { box-shadow: ${inShadow.join(', ') || 'none'} !important; }
+${OUT} { box-shadow: ${outShadow.join(', ') || 'none'} !important; }`);
+
+    if (s.sentStyle === 'tinted') css.push(`${OUT} { background: ${alpha(s.accent, 0.14)} !important; }`);
+    if (s.sentStyle === 'outlined') css.push(`${OUT} { background: ${alpha(s.accent, 0.05)} !important; }`);
+
+    if (s.messageFontSize && s.messageFontSize !== 13) {
+      css.push(`#main [data-testid="selectable-text"] { font-size: ${s.messageFontSize}px !important; line-height: ${Math.round(s.messageFontSize * 1.45)}px !important; }`);
+    }
+    if (s.bubblePadding > 0) {
+      css.push(`${SURF}:not(:has(img, video, canvas)) { padding: ${s.bubblePadding}px ${s.bubblePadding + 2}px !important; }`);
+    }
+    if (s.metaOnHover) {
+      css.push(`#main [data-testid="msg-meta"] { opacity: 0; transition: opacity .15s; }
+#main [role="row"]:is(:hover, :focus-within) [data-testid="msg-meta"] { opacity: 1; }`);
+    }
+    if (s.bubbleMaxWidth > 0) {
+      css.push(`#main [data-testid="msg-container"] { max-width: min(65%, ${s.bubbleMaxWidth}px) !important; }`);
+    }
+    if (s.chatLayout === 'onesided') css.push(oneSidedCss(s));
+    return css.join('\n');
+  }
+
+  // Telegram-like layout. Verified: the bubble's parent is a flex column whose align-items
+  // is flow-end for sent messages. An auto end margin on the bubble overrides that, and
+  // nothing else may change: resetting align-items on the outer columns shrank them to
+  // their content, and the bubble's max-width (65% of its parent) then wrapped text
+  // letter by letter. Avatars are a pseudo-element on the first bubble of each group
+  // (the one that owns the tail), using URLs syncConversationAvatars() exposes.
+  function oneSidedCss(s) {
+    const C = '#main [data-testid="msg-container"]';
+    const SENT = '[data-testid="msg-meta"] [aria-label]';
+    const css = [`
+${C} { margin-inline: 0 auto !important; }
+#main :is([data-testid="tail-in"], [data-testid="tail-out"]) { display: none !important; }
+${C} > div:first-of-type { border-radius: ${Math.max(s.bubbleRadius, 10)}px !important; }`];
+    if (s.chatAvatars) {
+      const avatar = (v) => `
+  content: ""; position: absolute; left: -40px; top: 0; width: 32px; height: 32px; border-radius: 50%;
+  background: ${v} center / cover no-repeat, var(--WDS-surface-elevated-emphasized, #242626);
+  box-shadow: 0 0 0 1px ${alpha(s.text, 0.06)};`;
+      css.push(`
+${C}:has(> [data-testid^="tail"]) { position: relative; }
+${C}:has(> [data-testid^="tail"]):has(${SENT})::after {${avatar('var(--wr-avatar-me, none)')} }
+#main:not([data-wr-native-avatars]) [data-testid="msg-container"]:has(> [data-testid^="tail"]):not(:has(${SENT}))::after {${avatar('var(--wr-avatar-peer, none)')} }`);
+    }
+    return css.join('\n');
+  }
+
+  function archiveCss(s) {
+    const BTN = '#pane-side > [data-testid="chatlist-panel-archived-button"]';
+    const mode = effectiveArchiveMode(s);
+    // Icon mode: z-index 400 is needed to stay clickable above WA's full-size transparent
+    // layers, so the icon is hidden whenever a drawer, menu, dialog or the viewer is open.
+    if (mode === 'hidden') return `${BTN} { display: none !important; }`;
+    if (mode === 'compact') {
+      return `
+${BTN}, ${BTN} > div, ${BTN} > div > div { height: 34px !important; min-height: 0 !important; }
+${BTN} > div > div:nth-child(2) span { font-size: 13px !important; color: var(--WDS-content-deemphasized) !important; }
+${BTN} svg { width: 18px; height: 18px; opacity: .7; }`;
+    }
+    if (!ICON_PLACES.has(mode)) return '';
+
+    // Our own button, positioned with CSS anchor positioning against a WA element.
+    // z-index 400 keeps it clickable above WA's full-size transparent layers, so it is
+    // hidden whenever a menu, dialog or the viewer is open.
+    const anchors = {
+      title: `header[data-testid="chatlist-header"]:not(:has([data-testid="navbar-primary-section"]))`,
+      side: `[data-testid="navbar-primary-section"] > div:first-child`,
+      filters: `[data-testid="chat_list_filters_row"]`,
+    };
+    const place = {
+      // left of the ⋮ and + buttons (they end 20px from the edge, 48px apart)
+      title: 'top: anchor(top); height: anchor-size(height); right: calc(anchor(right) + 116px);',
+      // under the last visible section icon, sized like the native ones
+      side: 'top: calc(anchor(bottom) + 8px); left: anchor(left); width: anchor-size(width); height: 40px; justify-content: center;',
+      filters: 'top: anchor(top); height: anchor-size(height); right: calc(anchor(right) + 10px);',
+    };
+    const coveredBy = ['[role="menu"]', '[role="dialog"]', '[data-wr-viewer]'];
+    if (mode !== 'side') coveredBy.push('[data-testid="drawer-left"] header');
+    return `
+${BTN} { display: none !important; }
+${anchors[mode]} { anchor-name: --wr-archive-anchor; }
+${mode === 'filters' ? '[data-testid="chat_list_filters_row"] { padding-inline-end: 52px !important; }' : ''}
+#wr-archive {
+  position: fixed; position-anchor: --wr-archive-anchor; z-index: 400;
+  ${place[mode]}
+  display: flex; align-items: center;
+}
+#wr-archive[hidden], html:has(${coveredBy.join(', ')}) #wr-archive { display: none !important; }`;
+    return '';
+  }
+
+  // Media gallery ("Mídias"). WhatsApp always lays it out in 5 columns and computes row heights from the
+  // gallery's width, so the compact mode sizes the gallery to 5 tiles and lets WhatsApp do the layout.
+  function hubCss(s) {
+    const H = '[data-testid="media-hub-modal"]';
+    const BAR = `${H} [data-testid="popup-contents"] > div:first-child`;
+    const HDR = `${H} [role="grid"] > [role="listitem"] > div:first-child:not(:has([role="gridcell"]))`;
+    const css = [`${H} { anchor-name: --wr-hub; }`];
+    if (s.hubLayout !== 'default') {
+      const tile = Math.min(260, Math.max(70, Number(s.hubTile) || 120));
+      css.push(`
+${H} { height: calc(100% - 32px) !important; max-height: none !important; }
+/* narrow only on the Mídias tab; Documentos and Links are tables that need the room */
+${H}:has([data-testid="tab-media"][aria-selected="true"]) {
+  width: min(calc(5 * ${tile}px + 18px), calc(100vw - 32px)) !important; min-width: 0 !important; max-width: none !important;
+}
+${H} [data-testid="popup-contents"] { height: 100% !important; max-height: none !important; display: flex !important; flex-direction: column !important; }
+${H} [data-testid="popup-contents"] > :last-child { flex: 1 1 0 !important; min-height: 0 !important; height: auto !important; }
+${BAR} { flex-wrap: wrap !important; height: auto !important; row-gap: 0; }
+${BAR} > :first-child { flex: 1 1 0 !important; min-width: 0 !important; }
+${BAR} > :first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+${BAR} > :has([role="tablist"]) { order: 2; flex: 1 0 100% !important; }
+${BAR} [role="tablist"] { width: 100% !important; }
+${BAR} [role="tab"] { flex: 1 1 0 !important; min-width: 0 !important; white-space: nowrap; }
+${BAR} > :last-child:not(:has([role="tablist"])) { order: 1; flex: 0 0 auto !important; width: auto !important; }`);
+      if (s.hubLayout === 'side') {
+        // the parent is a column flexbox, so align-items is the horizontal axis
+        css.push(`:has(> ${H}) { align-items: flex-end !important; padding-right: 16px; box-sizing: border-box; }
+${H} { animation: wr-hub-side .28s cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes wr-hub-side { from { opacity: 0; transform: translateX(24px); } }`);
+      }
+    }
+    if (s.hubTidyHeaders) {
+      // WhatsApp reserves a fixed 84px for each header in its row math, so the height stays and the text moves down
+      css.push(`
+${HDR} { display: flex !important; align-items: baseline !important; gap: 8px; height: 84px; box-sizing: border-box;
+  padding: 0 12px 10px !important; flex-direction: row !important; justify-content: flex-start !important; align-content: flex-end; flex-wrap: wrap; }
+${HDR} > :first-child { font-size: 15px !important; font-weight: 600 !important; color: var(--WDS-content-default) !important; }
+${HDR} > :nth-child(2) { font-size: 13px !important; color: var(--WDS-content-deemphasized) !important; }`);
+    }
+    if (s.hubDatePill) {
+      css.push(`#wr-hubpill { position: fixed; position-anchor: --wr-hub; z-index: 2147483640;
+  top: calc(anchor(top) + var(--wr-hubpill-top, 80px)); left: anchor(center); translate: -50% 0;
+  pointer-events: none; transition: opacity .25s, transform .25s cubic-bezier(0.16, 1, 0.3, 1); }
+#wr-hubpill:not([data-on]) { opacity: 0; transform: translateY(-6px); }
+html:not(:has(${H})) #wr-hubpill { display: none; }`);
+    } else {
+      css.push('#wr-hubpill { display: none; }');
+    }
+    return css.join('\n');
+  }
+
+  function viewerCss(s) {
+    const V = '[data-wr-viewer]';
+    const css = [];
+    if (s.videoSpeedMenu) {
+      // anchored inside the video's bottom-right corner; hidden with the rest of the controls when idle
+      css.push(`[data-testid="media-viewer-modal"] video { anchor-name: --wr-video; }
+#wr-vspeed { position: fixed; position-anchor: --wr-video; z-index: 2147483645;
+  bottom: calc(anchor(bottom) + 14px); right: calc(anchor(right) + 14px); transition: opacity .3s; }
+html:not(:has([data-testid="media-viewer-modal"] video)) #wr-vspeed { display: none; }
+html[data-wr-idle] #wr-vspeed { opacity: 0; }`);
+    } else {
+      css.push(`#wr-vspeed { display: none; }`);
+    }
+    if (s.voiceSpeedMenu && s.voiceRate) {
+      const label = fmtRate(s.voiceRate).replace(/"/g, '');
+      css.push(`[data-testid="ptt-playback-speed-btn"] { font-size: 0 !important; }
+[data-testid="ptt-playback-speed-btn"]::after { content: "${label}"; font-size: 12px; }`);
+    }
+    css.push(hubCss(s));
+    if (s.hubCaptionsOnHover) {
+      css.push(`[data-testid="media-hub-modal"] [data-testid="media-canvas"] > div:first-child { opacity: 0; transition: opacity .15s; }
+[data-testid="media-hub-modal"] [role="gridcell"]:hover [data-testid="media-canvas"] > div:first-child { opacity: 1; }`);
+    }
+    if (s.viewerBackdrop !== 'opaque') {
+      css.push(`
+${V} { background: ${alpha(s.background, 0.8)} !important; ${s.viewerBackdrop === 'blur' ? 'backdrop-filter: blur(14px) saturate(1.1);' : ''} }
+${V} > div:first-child [data-testid="cell-frame-container"] { background: transparent !important; }
+${V} > div:first-child { background: linear-gradient(${alpha(s.background, 0.92)}, ${alpha(s.background, 0.6)} 70%, transparent) !important; }
+[data-wr-strip-bar] { background: linear-gradient(transparent, ${alpha(s.background, 0.6)} 30%, ${alpha(s.background, 0.92)}) !important; }`);
+      // The bars used to be fully transparent, so the chat header and list behind the
+      // viewer showed through them: "WhatsApp" under the sender name and the call and
+      // search icons between the viewer's own icons. A fading backdrop keeps them legible.
+    }
+    if (s.viewerStrip === 'hidden') css.push(`[data-wr-strip-bar] { display: none !important; }`);
+    if (s.viewerStrip === 'centered' || s.viewerStrip === 'compact') {
+      // WA lists thumbnails from the left and only scrolls far enough to show the current
+      // one, so the latest photo sits at the far right of a half-empty bar. Side padding
+      // lets any thumbnail, first or last, scroll to the middle (see centerStrip()).
+      css.push(`[data-wr-strip-bar] [role="list"] { padding-inline: calc(50% - 40px) !important; box-sizing: border-box !important; scrollbar-width: none; }
+[data-wr-strip-bar] [role="listitem"] { transition: opacity .2s, transform .2s cubic-bezier(0.16, 1, 0.3, 1); }
+[data-wr-strip-bar] [role="listitem"]:not([tabindex="0"]) { opacity: .55; }
+[data-wr-strip-bar] [role="listitem"]:hover { opacity: 1; }`);
+    }
+    if (s.viewerStrip === 'compact') css.push(`[data-wr-strip-bar] { zoom: .72; }`);
+    if (s.viewerTrimIcons) css.push(`${V} [data-wr-trim] { display: none !important; }`);
+    if (s.viewerImmersive) {
+      css.push(`
+${V} > div:first-child, [data-wr-strip-bar], ${V} > div:nth-child(2) > div:not(:nth-child(2)) { transition: opacity .3s ease; }
+html[data-wr-idle] :is(${V} > div:first-child, [data-wr-strip-bar], ${V} > div:nth-child(2) > div:not(:nth-child(2))) { opacity: 0; }
+html[data-wr-idle] ${V} { cursor: none; }`);
+    }
+    return css.join('\n');
+  }
+
+  // fall back to the top bar when the chosen anchor is hidden or moved by another option
+  const effectiveArchiveMode = (s) => {
+    if (s.archiveMode === 'filters' && s.filterMode === 'hidden') return 'title';
+    if (s.archiveMode === 'side' && s.navMode !== 'default') return 'title';
+    return s.archiveMode;
+  };
+
+  function buildCss(s) {
+    const css = [];
+
+    if (s.themeEnabled) css.push(themeTokens(s));
+
+    if (s.themeEnabled && s.wallpaperDoodles <= 0) {
+      // drops the masked layer instead of painting it at 0 opacity
+      css.push(`#main [data-testid^="conversation-background"] { display: none !important; }`);
+    }
+
+    const fontStack =
+      s.font === CUSTOM_FONT
+        ? s.fontCustom.trim() && stackFor(s.fontCustom.trim().replace(/["\\;{}<>]/g, ''))
+        : s.font;
+    if (fontStack) {
+      css.push(`
+html body,
+#app *:not(code):not(pre):not(code *):not(pre *) {
+  font-family: ${fontStack} !important;
+}`);
+    }
+
+    css.push(bubbleCss(s));
+
+    if (s.compactMessages) {
+      // WA puts 12px after the last message of a group and 2px between grouped ones.
+      // Rows are wrapped individually (no sibling combinators possible), so the gap
+      // moves to the top of a group instead, marked by the tail on its first bubble
+      // (tails stay in the DOM even when hidden by the radius option).
+      css.push(`
+#main [role="row"] [data-testid^="conv-msg"] { padding-bottom: 1px !important; }
+#main [role="row"]:has(:is([data-testid="tail-in"], [data-testid="tail-out"])) [data-testid^="conv-msg"] {
+  padding-top: 7px !important;
+}`);
+    }
+
+    if (s.maxContentWidth > 0) {
+      css.push(`#main [role="row"] { max-width: ${s.maxContentWidth}px; margin-inline: auto; }`);
+    }
+
+    // Sections are matched by the data-wr-nav tags set in tagNav(), never by index:
+    // data-navbar-item-index shifts between accounts and WA versions.
+    const nav = [
+      [s.hideStatus, 'status'],
+      [s.hideChannels, 'channels'],
+      [s.hideCommunities, 'communities'],
+      [s.hideMetaAI, 'metaai'],
+    ]
+      .filter(([on]) => on)
+      .map(([, key]) => `[data-wr-nav="${key}"]`);
+    if (nav.length) css.push(`${nav.join(',\n')} { display: none !important; }`);
+
+    if (s.navMode !== 'default') {
+      // side panels (settings, archived, new chat) and full-screen drawers keep a 64px
+      // offset for the bar; without it they would leave a strip of the chat list showing
+      css.push(`[data-testid="drawer-left"] { margin-left: 0 !important; }
+[data-testid="drawer-fullscreen"] { left: 0 !important; width: 100% !important; }`);
+    }
+
+    if (s.navMode === 'hidden' && s.navDock) {
+      css.push(`
+#pane-side { padding-bottom: 64px !important; }
+#wr-dock {
+  position: fixed; left: 10px; bottom: 10px; z-index: 400;
+}
+#wr-dock { transition: opacity .2s; }
+html:has([data-testid="drawer-left"] header) #wr-dock:not(:hover) { opacity: .35; }
+#wr-dock[hidden], html:has([role="menu"], [role="dialog"], [data-wr-viewer]) #wr-dock { display: none !important; }`);
+    }
+
+    const NAV = 'header:has(> div > [data-testid="navbar-primary-section"])';
+    if (s.navMode === 'hidden') {
+      css.push(`${NAV} { display: none !important; }`);
+    } else if (s.navMode === 'autohide') {
+      // Taken out of the flex row so the chat list reclaims the 64px, then slid off
+      // screen with a 6px hover strip. transform only, so the reveal never relayouts.
+      css.push(`
+${NAV} {
+  position: fixed !important; inset: 0 auto 0 0; z-index: 500; width: 64px;
+  background: var(--WDS-surface-elevated-default);
+  box-shadow: 8px 0 28px rgba(0, 0, 0, .4), inset -1px 0 ${alpha(s.text, 0.06)};
+  transform: translateX(-58px);
+  transition: transform .24s cubic-bezier(0.16, 1, 0.3, 1) .15s;
+  will-change: transform;
+}
+${NAV}:hover, ${NAV}:focus-within { transform: none; transition-delay: 0s; }
+${NAV}::after {
+  content: ""; position: absolute; top: 12px; right: 0; width: 3px; height: 28px;
+  border-radius: 3px 0 0 3px; background: var(--WDS-accent);
+  opacity: 0; transition: opacity .2s;
+}
+/* unread marker on the hover strip: Chats' unread badge is rendered as its button's next sibling */
+${NAV}:has([data-wr-nav="chats"] > [data-navbar-item] + *)::after { opacity: 1; }
+${NAV}:hover::after { opacity: 0; }`);
+    }
+
+    const ROW = '[data-testid="chat_list_filters_row"]';
+    const CHIP = `${ROW} button[aria-pressed]`;
+    if (s.filterMode === 'hidden') {
+      css.push(`${ROW} { display: none !important; }`);
+    } else if (s.filterMode === 'compact') {
+      css.push(`
+${ROW} { min-height: 0 !important; padding-block: 2px 6px !important; }
+${CHIP} { height: 26px !important; min-height: 0 !important; padding-inline: 10px !important; font-size: 13px !important; }`);
+    } else if (s.filterMode === 'tabs') {
+      css.push(`
+${ROW} { gap: 2px !important; border-bottom: 1px solid ${alpha(s.text, 0.06)}; padding-bottom: 0 !important; }
+${CHIP} {
+  border-radius: 0 !important; background: transparent !important; border-color: transparent !important;
+  box-shadow: inset 0 -2px transparent; color: ${alpha(s.text, 0.6)} !important;
+  transition: color .15s, box-shadow .2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+${CHIP}:hover { color: ${s.text} !important; }
+${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !important; color: ${s.text} !important; }`);
+    }
+    const hiddenChips = (s.hiddenFilters ?? []).filter((id) => /^[\w-]+$/.test(id));
+    if (s.filterMode !== 'hidden' && hiddenChips.length) {
+      css.push(`${hiddenChips.map((id) => `${ROW} span:has(> #${id})`).join(',\n')} { display: none !important; }`);
+    }
+
+    if (s.popupPolish) {
+      css.push(`
+[role="menu"] > div {
+  border: 1px solid ${alpha(s.text, 0.07)} !important;
+  box-shadow: 0 18px 40px -8px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3) !important;
+}`);
+    }
+
+    css.push(archiveCss(s), viewerCss(s));
+    // double-click reply opens the message menu for a moment; keep it invisible
+    css.push('html[data-wr-quiet] :is([role="menu"], [role="application"]:has([role="menu"])) { opacity: 0 !important; }');
+    css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
+
+    css.push(`[data-testid="drawer-left"] { anchor-name: --wr-drawer; }
+#wa-refined-panel[data-mode="docked"] { position: fixed; position-anchor: --wr-drawer; z-index: 1000;
+  top: anchor(top); left: anchor(left); width: anchor-size(width); height: anchor-size(height); }`);
+
+    if (s.hideDownloadBanner) {
+      // the promo banner is the only thing WA renders after the chat list inside #side
+      css.push(`#side > #pane-side ~ * { display: none !important; }`);
+    }
+
+    return css.join('\n');
+  }
+
+  const styleEl = document.createElement('style');
+  styleEl.id = 'wa-refined';
+  const applyStyles = () => {
+    styleEl.textContent = buildCss(settings);
+    if (!styleEl.isConnected) document.documentElement.append(styleEl);
+    if (typeof syncArchive === 'function') queueMicrotask(syncArchive);
+    if (typeof syncDock === 'function') queueMicrotask(syncDock);
+    if (typeof syncConversationAvatars === 'function') queueMicrotask(syncConversationAvatars);
+  };
+  applyStyles();
+
+  /* ───────────────────────── motion ───────────────────────── */
+
+  const LAYOUT_PROP =
+    /^(width|height|min-|max-|top|left|right|bottom|inset|margin|padding|flex|grid-template|border-width|font-size|line-height|gap)/;
+  const NON_PROPS = new Set(['offset', 'easing', 'composite', 'computedOffset']);
+  const IDENTITY =
+    /^(none|translate\(0px\)|translate\(0px, 0px\)|translateY\(0px\)|translateX\(0px\)|matrix\(1, 0, 0, 1, 0, 0\))(\s*scale\(1\))?$/;
+  const ENTER_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+  const ENTER_MS = 260;
+  const ENTER_MAX_SOURCE_MS = 400;
+
+  const stats = { held: 0, snapped: 0, retimed: 0 };
+  const kfCache = new Map();
+  const kebab = (p) => p.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+
+  function classify(anim) {
+    const hit = kfCache.get(anim.animationName);
+    if (hit) return hit;
+    const frames = anim.effect.getKeyframes();
+    const props = new Set(frames.flatMap((f) => Object.keys(f)).filter((p) => !NON_PROPS.has(p)).map(kebab));
+    const last = frames.at(-1) ?? {};
+    const compositorOnly = props.size > 0 && [...props].every((p) => p === 'transform' || p === 'opacity');
+    const endsAtRest = !('transform' in last) || IDENTITY.test(String(last.transform).trim());
+    const result = {
+      layout: [...props].some((p) => LAYOUT_PROP.test(p)),
+      enter: compositorOnly && props.has('transform') && endsAtRest,
+    };
+    kfCache.set(anim.animationName, result);
+    return result;
+  }
+
+  document.addEventListener(
+    'animationstart',
+    (e) => {
+      onViewerAnimation();
+      // Never touch animations inside messages (stickers, media placeholders, reactions):
+      // their timing is part of how WA reveals content, and this script only meant to
+      // smooth panels, drawers and menus.
+      if (e.target.closest?.('#main [role="row"]')) return;
+      for (const anim of e.target.getAnimations()) {
+        if (!(anim instanceof CSSAnimation) || anim.animationName !== e.animationName) continue;
+        const kind = classify(anim);
+        if (kind.layout && settings.holdLayoutAnimations) {
+          // only one-shot animations: holding a looping one would freeze it on its first frame
+          if (anim.effect.getComputedTiming().iterations !== 1) continue;
+          anim.effect.updateTiming({ easing: 'step-end' });
+          stats.held++;
+        } else if (kind.enter && settings.smoothEnterMotions) {
+          const timing = anim.effect.getComputedTiming();
+          if (timing.iterations !== 1 || timing.duration > ENTER_MAX_SOURCE_MS) continue;
+          let frames = anim.effect.getKeyframes().map(({ computedOffset, ...f }) => ({ ...f, easing: 'linear' }));
+          // drop mid keyframes (WA's menus overshoot to scale 1.01 at 50%, which reads as a wobble)
+          if (settings.popupPolish && frames.length > 2) frames = [frames[0], frames.at(-1)];
+          anim.effect.setKeyframes(frames);
+          anim.effect.updateTiming({ easing: ENTER_EASING, duration: ENTER_MS });
+          stats.retimed++;
+        }
+      }
+    },
+    true,
+  );
+
+  /* ───────────────────────── media viewer ───────────────────────── */
+
+  let viewer = null;          // the tagged modal, while open
+  let idleTimer = 0;
+
+  function tagViewer() {
+    const modal = document.querySelector('[data-testid="media-viewer-modal"]');
+    if (!modal) return null;
+    modal.setAttribute('data-wr-viewer', '');
+    // header icon bar: tag the buttons to trim by icon name (language independent)
+    const bar = modal.firstElementChild?.lastElementChild?.firstElementChild;
+    for (const item of bar?.children ?? []) {
+      const name = item.querySelector('svg title')?.textContent;
+      item.toggleAttribute('data-wr-trim', VIEWER_TRIM.has(name));
+    }
+    // the thumbnail strip is a sibling subtree of the modal; tag its outermost box
+    let anc = modal.parentElement;
+    for (let i = 0; i < 5 && anc && !anc.querySelector('[role="list"]'); i++) anc = anc.parentElement;
+    const strip = anc?.querySelector('[role="list"]');
+    let box = strip;
+    while (box?.parentElement && !box.parentElement.contains(modal)) box = box.parentElement;
+    box?.setAttribute('data-wr-strip-bar', '');
+    return modal;
+  }
+
+  // Called for every animationstart: cheap lookup, tags the viewer while it is open.
+  function onViewerAnimation() {
+    const modal = tagViewer();
+    if (!modal) {
+      if (viewer) closeViewer();
+    } else if (!viewer) {
+      openViewer(modal);
+    }
+    return false;
+  }
+
+  // WA swaps photos by mounting a new media-zoomable (~40ms after the key press) with no
+  // transition at all. After a navigation intent, wait for that new node and animate it.
+  function animateNextMedia(dir) {
+    if (!settings.viewerSmoothNav) return;
+    const before = document.querySelector('[data-testid="media-zoomable"]');
+    const t0 = performance.now();
+    const tick = () => {
+      const now = document.querySelector('[data-testid="media-zoomable"]');
+      if (now && now !== before) {
+        now.animate(
+          [
+            { opacity: 0, transform: `translateX(${dir * 32}px) scale(.985)` },
+            { opacity: 1, transform: 'none' },
+          ],
+          { duration: 260, easing: ENTER_EASING },
+        );
+      } else if (performance.now() - t0 < 700) {
+        requestAnimationFrame(tick);
+      }
+    };
+    requestAnimationFrame(tick);
+  }
+
+  function wake() {
+    document.documentElement.removeAttribute('data-wr-idle');
+    clearTimeout(idleTimer);
+    if (viewer && settings.viewerImmersive) {
+      idleTimer = setTimeout(() => viewer && document.documentElement.setAttribute('data-wr-idle', ''), 1800);
+    }
+  }
+
+  function openViewer(modal) {
+    viewer = modal;
+    document.addEventListener('pointermove', wake, { passive: true });
+    wake();
+    // the thumbnail strip mounts after the modal's own animation; tag it once it exists
+    for (const ms of [250, 900]) setTimeout(() => viewer && (tagViewer(), centerStrip(false)), ms);
+  }
+
+  function closeViewer() {
+    viewer = null;
+    clearTimeout(idleTimer);
+    document.removeEventListener('pointermove', wake);
+    document.documentElement.removeAttribute('data-wr-idle');
+  }
+
+  // direction for the slide: arrow keys and the prev/next buttons (1st and 3rd child of the body)
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!viewer) return;
+      if (!viewer.isConnected) return closeViewer();
+      const body = viewer.children[1];
+      if (body?.children[0]?.contains(e.target)) animateNextMedia(-1);
+      else if (body?.children[2]?.contains(e.target)) animateNextMedia(1);
+      else if (e.target.closest?.('[data-wr-strip-bar] [role="listitem"]')) animateNextMedia(0);
+      else return;
+      recenter();
+    },
+    true,
+  );
+
+  // Keep the current thumbnail in the middle of the strip; the current one is the list
+  // item with tabindex="0" (WA's roving focus). Runs after WA's own scroll settles.
+  function centerStrip(smooth = true) {
+    if (!viewer || !['centered', 'compact'].includes(settings.viewerStrip)) return;
+    const list = document.querySelector('[data-wr-strip-bar] [role="list"]');
+    const item = list?.querySelector('[role="listitem"][tabindex="0"]');
+    if (!item) return;
+    // rects, not offsetLeft: the list is not the items' offsetParent
+    const lr = list.getBoundingClientRect();
+    const ir = item.getBoundingClientRect();
+    const left = list.scrollLeft + (ir.left - lr.left) + ir.width / 2 - list.clientWidth / 2;
+    list.scrollTo({ left, behavior: smooth ? 'smooth' : 'instant' });
+  }
+  const recenter = () => setTimeout(() => centerStrip(), 120);
+
+  /* video: autoplay, loop short clips, remembered volume and speed, YouTube-style keys */
+  const inViewer = (el) => !!el?.closest?.('[data-testid="media-viewer-modal"]');
+  const viewerVideo = () => document.querySelector('[data-testid="media-viewer-modal"] video');
+  let applyingVideo = false;
+
+  document.addEventListener(
+    'loadedmetadata',
+    (e) => {
+      const v = e.target;
+      if (v.tagName !== 'VIDEO' || !inViewer(v)) return;
+      applyingVideo = true;
+      if (settings.videoRemember) {
+        if (typeof settings.videoVolume === 'number') v.volume = settings.videoVolume;
+        if (settings.videoRate) v.defaultPlaybackRate = v.playbackRate = settings.videoRate;
+      }
+      v.loop = settings.videoLoopShort && v.duration > 0 && v.duration <= LOOP_MAX_S;
+      applyingVideo = false;
+      if (settings.videoAutoplay && v.paused) v.play().catch(() => {});
+    },
+    true,
+  );
+
+  let videoSaveTimer = 0;
+  const rememberVideo = (e) => {
+    const v = e.target;
+    if (applyingVideo || v.tagName !== 'VIDEO' || !inViewer(v) || !settings.videoRemember) return;
+    settings = { ...settings, videoVolume: v.muted ? settings.videoVolume : v.volume, videoRate: v.playbackRate };
+    clearTimeout(videoSaveTimer);
+    videoSaveTimer = setTimeout(() => save(settings), 500);
+  };
+  document.addEventListener('volumechange', rememberVideo, true);
+  document.addEventListener('ratechange', rememberVideo, true);
+
+  let toastEl = null;
+  function toast(text) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.id = 'wr-toast';
+      toastEl.style.cssText =
+        'position:fixed;left:50%;top:50%;z-index:2147483646;transform:translate(-50%,-50%);padding:10px 16px;' +
+        'border-radius:12px;background:rgba(0,0,0,.62);color:#fff;font:600 15px/1 "Segoe UI Variable Text",system-ui,sans-serif;' +
+        'pointer-events:none;transition:opacity .25s;opacity:0';
+    }
+    if (toastEl.parentNode !== document.body) document.body.append(toastEl);
+    toastEl.textContent = text;
+    toastEl.style.opacity = '1';
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(() => (toastEl.style.opacity = '0'), 700);
+  }
+
+  const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  function videoKey(e) {
+    if (!settings.videoKeys || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const v = viewerVideo();
+    if (!v || e.target?.isContentEditable || /INPUT|TEXTAREA/.test(e.target?.tagName ?? '')) return false;
+    const k = e.key;
+    if (k === 'k' || k === 'K') {
+      v.paused ? v.play().catch(() => {}) : v.pause();
+      toast(v.paused ? 'Paused' : 'Playing');
+    } else if (k === 'j' || k === 'J' || k === 'l' || k === 'L') {
+      const step = (e.shiftKey ? 10 : 5) * (k.toLowerCase() === 'j' ? -1 : 1);
+      v.currentTime = Math.min(Math.max(0, v.currentTime + step), v.duration || 0);
+      toast(`${step > 0 ? '+' : ''}${step}s`);
+    } else if (k === 'm' || k === 'M') {
+      v.muted = !v.muted;
+      toast(v.muted ? 'Muted' : `Volume ${Math.round(v.volume * 100)}%`);
+    } else if (k === 'f' || k === 'F') {
+      document.fullscreenElement ? document.exitFullscreen() : v.requestFullscreen?.();
+    } else if (k === '<' || k === '>' || k === ',' && e.shiftKey || k === '.' && e.shiftKey) {
+      const up = k === '>' || k === '.';
+      const i = RATES.findIndex((r) => r >= v.playbackRate - 0.001);
+      v.defaultPlaybackRate = v.playbackRate = RATES[Math.min(Math.max(0, (i < 0 ? 3 : i) + (up ? 1 : -1)), RATES.length - 1)];
+      toast(`${v.playbackRate}×`);
+    } else if (/^[0-9]$/.test(k) && v.duration) {
+      v.currentTime = (v.duration * Number(k)) / 10;
+      toast(`${Number(k) * 10}%`);
+    } else if (k === 'ArrowUp' || k === 'ArrowDown') {
+      v.volume = Math.min(1, Math.max(0, v.volume + (k === 'ArrowUp' ? 0.05 : -0.05)));
+      v.muted = false;
+      toast(`Volume ${Math.round(v.volume * 100)}%`);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  function viewerKey(e) {
+    if (!viewer) return false;
+    if (!viewer.isConnected) {
+      closeViewer();
+      return false;
+    }
+    wake();
+    if (videoKey(e)) return true;
+    if (e.key === 'ArrowLeft') {
+      animateNextMedia(-1);
+      recenter();
+    } else if (e.key === 'ArrowRight') {
+      animateNextMedia(1);
+      recenter();
+    }
+    else if ((e.key === 'Home' || e.key === 'End') && settings.viewerSmoothNav) {
+      const items = document.querySelectorAll('[data-wr-strip-bar] [role="listitem"]');
+      const item = e.key === 'Home' ? items[0] : items[items.length - 1];
+      if (!item) return false;
+      animateNextMedia(e.key === 'Home' ? -1 : 1);
+      (item.querySelector('[role="button"], button, img') ?? item).click();
+      recenter();
+      return true;
+    }
+    return false;
+  }
+
+  /* ───────────────────────── media gallery date pill ───────────────────────── */
+
+  // The gallery is virtualized: only rows near the viewport exist, each absolutely placed with translateY.
+  // Header rows (date header + 5 tiles) are remembered by their offset so the pill still knows the period
+  // after its header has been scrolled out and removed. The cache resets when the width (and so the math) changes.
+  let hubPill = null;
+  let hubPillTimer = 0;
+  const hubCache = new WeakMap();
+
+  function hubLabel(grid, y) {
+    let cache = hubCache.get(grid);
+    if (!cache || cache.width !== grid.clientWidth) {
+      cache = { width: grid.clientWidth, heads: new Map() };
+      hubCache.set(grid, cache);
+    }
+    for (const row of grid.children) {
+      if (row.childElementCount !== 2) continue;
+      const head = row.firstElementChild;
+      if (head.querySelector('[role="gridcell"]')) continue;
+      const top = parseFloat(/translateY\(([-\d.]+)px\)/.exec(row.style.transform)?.[1]);
+      if (!Number.isFinite(top)) continue;
+      const text = [...head.children].map((e) => e.textContent.trim()).filter(Boolean).join(' · ');
+      if (text) cache.heads.set(top, { text, height: head.offsetHeight });
+    }
+    let best = -Infinity;
+    let label = '';
+    // only once the header itself has left the view, otherwise the pill repeats what is on screen
+    for (const [top, { text, height }] of cache.heads) {
+      if (top + height <= y && top > best) { best = top; label = text; }
+    }
+    return label;
+  }
+
+  function hubPillHost() {
+    if (!hubPill) {
+      hubPill = document.createElement('div');
+      hubPill.id = 'wr-hubpill';
+      hubPill.attachShadow({ mode: 'open' }).innerHTML = `<style>
+span { display: block; padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+  background: var(--WDS-surface-elevated-emphasized, #242626); color: var(--WDS-content-default, #e6e9eb);
+  font: 600 13px/1.2 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  box-shadow: 0 8px 22px -6px rgba(0,0,0,.55), 0 0 0 1px var(--WDS-lines-outline-deemphasized, rgba(255,255,255,.07)); }
+</style><span></span>`;
+    }
+    if (hubPill.parentNode !== document.body) document.body.append(hubPill);
+    return hubPill;
+  }
+
+  document.addEventListener('scroll', (e) => {
+    if (!settings.hubDatePill) return;
+    const sc = e.target;
+    if (!(sc instanceof Element) || !sc.closest('[data-testid="media-hub-modal"]')) return;
+    const grid = sc.querySelector('[role="grid"]');
+    if (!grid || !document.body) return;
+    const offset = grid.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+    const label = hubLabel(grid, sc.scrollTop - offset);
+    const pill = hubPillHost();
+    const bar = sc.closest('[data-testid="popup-contents"]')?.firstElementChild;
+    pill.style.setProperty('--wr-hubpill-top', `${(bar?.offsetHeight ?? 64) + 12}px`);
+    clearTimeout(hubPillTimer);
+    if (!label) { pill.removeAttribute('data-on'); return; }
+    const span = pill.shadowRoot.querySelector('span');
+    if (span.textContent !== label) span.textContent = label;
+    pill.setAttribute('data-on', '');
+    hubPillTimer = setTimeout(() => pill.removeAttribute('data-on'), 1300);
+  }, { capture: true, passive: true });
+
+  /* ───────────────────────── speed menus, voice notes, message motion ───────────────────────── */
+
+
+  // One popover for every speed picker (voice notes and videos), Telegram style.
+  let speedHost = null;
+  let speedClose = null;
+  function openSpeedMenu(anchor, current, onPick) {
+    speedClose?.();
+    if (!speedHost) {
+      speedHost = document.createElement('div');
+      speedHost.id = 'wr-speed';
+      speedHost.attachShadow({ mode: 'open' }).innerHTML = `<style>
+.menu { position: fixed; z-index: 2147483646; min-width: 96px; padding: 4px; border-radius: 12px;
+  background: var(--WDS-surface-elevated-emphasized, #242626); color: var(--WDS-content-default, #e6e9eb);
+  border: 1px solid var(--WDS-lines-outline-deemphasized, rgba(255,255,255,.08));
+  box-shadow: 0 16px 36px -8px rgba(0,0,0,.6); font: 500 13px/1 "Segoe UI Variable Text", system-ui, sans-serif;
+  transform-origin: var(--origin, bottom center); animation: in .18s cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes in { from { opacity: 0; transform: scale(.94) translateY(4px); } }
+button { all: unset; display: flex; justify-content: space-between; gap: 16px; width: 100%; box-sizing: border-box;
+  padding: 8px 10px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; }
+button:hover, button:focus-visible { background: var(--WDS-surface-highlight, rgba(255,255,255,.07)); }
+button[aria-checked="true"] { color: var(--WDS-accent, #21c063); }
+button[aria-checked="true"]::after { content: "✓"; }
+</style><div class="menu" role="menu"></div>`;
+    }
+    if (speedHost.parentNode !== document.body) document.body.append(speedHost);
+    const menu = speedHost.shadowRoot.querySelector('.menu');
+    menu.replaceChildren(
+      ...SPEEDS.map((r) => {
+        const b = document.createElement('button');
+        b.setAttribute('role', 'menuitemradio');
+        b.setAttribute('aria-checked', String(Math.abs(r - current) < 0.01));
+        b.textContent = fmtRate(r);
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onPick(r);
+          speedClose?.();
+        });
+        return b;
+      }),
+    );
+    // open above the anchor when there is room, below otherwise
+    const a = anchor.getBoundingClientRect();
+    menu.style.visibility = 'hidden';
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    const h = menu.offsetHeight;
+    const w = menu.offsetWidth;
+    const above = a.top - h - 8 > 0;
+    menu.style.left = `${Math.min(Math.max(8, a.left + a.width / 2 - w / 2), innerWidth - w - 8)}px`;
+    menu.style.top = `${above ? a.top - h - 8 : a.bottom + 8}px`;
+    menu.style.setProperty('--origin', above ? 'bottom center' : 'top center');
+    menu.style.visibility = '';
+    menu.querySelector('[aria-checked="true"]')?.focus();
+
+    const outside = (e) => {
+      if (!e.composedPath().includes(speedHost)) speedClose?.();
+    };
+    const key = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        speedClose?.();
+      }
+    };
+    setTimeout(() => document.addEventListener('pointerdown', outside, true));
+    document.addEventListener('keydown', key, true);
+    addEventListener('scroll', speedClose, { capture: true, once: true });
+    speedClose = () => {
+      menu.replaceChildren();
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', key, true);
+      speedClose = null;
+    };
+  }
+
+  /* voice notes: WA plays them through a detached <audio> and only cycles 1×, 1.5×, 2×.
+     The speed button opens the menu instead, and a playbackRate hook in the page realm
+     applies any rate (WA sets its preset right before play; the hook swaps in ours). */
+  const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  let lastVoice = null;
+  (function hookVoiceRate() {
+    try {
+      const proto = pageWin.HTMLMediaElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'playbackRate');
+      if (!desc?.set || desc.set.__wr) return;
+      const set = function (v) {
+        if (this instanceof pageWin.HTMLAudioElement && !this.isConnected) {
+          lastVoice = this;
+          if (settings.voiceSpeedMenu && settings.voiceRate) v = settings.voiceRate;
+        }
+        return desc.set.call(this, v);
+      };
+      set.__wr = true;
+      Object.defineProperty(proto, 'playbackRate', { ...desc, set });
+    } catch {
+      /* page realm not reachable: the menu still drives WA's own presets */
+    }
+  })();
+
+  let voicePassThrough = false;
+  document.addEventListener(
+    'click',
+    (e) => {
+      const btn = e.target.closest?.('[data-testid="ptt-playback-speed-btn"]');
+      if (!btn || voicePassThrough || !settings.voiceSpeedMenu) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const current = settings.voiceRate || parseFloat(btn.textContent.replace(',', '.')) || 1;
+      openSpeedMenu(btn, current, (rate) => pickVoiceRate(btn, rate));
+    },
+    true,
+  );
+
+  function pickVoiceRate(btn, rate) {
+    settings = { ...settings, voiceRate: rate };
+    save(settings);
+    applyStyles();
+    // keep WA's own setting on the closest preset, so its state matches if the hook is unavailable
+    const target = WA_VOICE_PRESETS.reduce((a, b) => (Math.abs(b - rate) < Math.abs(a - rate) ? b : a));
+    voicePassThrough = true;
+    for (let i = 0; i < 3; i++) {
+      const live = document.querySelector('[data-testid="ptt-playback-speed-btn"]') ?? btn;
+      if (Math.abs(parseFloat(live.textContent.replace(',', '.')) - target) < 0.01) break;
+      live.click();
+    }
+    voicePassThrough = false;
+    if (lastVoice && !lastVoice.paused) lastVoice.playbackRate = rate;
+  }
+
+  /* video speed pill inside the viewer */
+  let vSpeedHost = null;
+  function ensureVideoSpeed() {
+    if (!settings.videoSpeedMenu || !document.body) return;
+    if (!vSpeedHost) {
+      vSpeedHost = document.createElement('div');
+      vSpeedHost.id = 'wr-vspeed';
+      vSpeedHost.attachShadow({ mode: 'open' }).innerHTML = `<style>
+button { all: unset; cursor: pointer; padding: 6px 10px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff;
+  font: 600 12px/1 "Segoe UI Variable Text", system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(6px); transition: background .15s; }
+button:hover { background: rgba(0,0,0,.75); }
+</style><button type="button" title="Playback speed"></button>`;
+      vSpeedHost.shadowRoot.querySelector('button').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const v = viewerVideo();
+        if (!v) return;
+        openSpeedMenu(e.currentTarget, v.playbackRate, (r) => {
+          v.defaultPlaybackRate = v.playbackRate = r;
+        });
+      });
+    }
+    if (vSpeedHost.parentNode !== document.body) document.body.append(vSpeedHost);
+    const v = viewerVideo();
+    if (v) vSpeedHost.shadowRoot.querySelector('button').textContent = fmtRate(v.playbackRate);
+  }
+  document.addEventListener('ratechange', (e) => e.target === viewerVideo() && ensureVideoSpeed(), true);
+  document.addEventListener('loadedmetadata', (e) => e.target === viewerVideo() && ensureVideoSpeed(), true);
+
+  /* message motion: new bubbles animate in; switching chats fades the conversation in */
+  const MSG_ANIMS = {
+    fade: [{ opacity: 0 }, { opacity: 1 }],
+    slide: [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }],
+    pop: [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none' }],
+  };
+  let panelEl = null;
+  let panelObs = null;
+  let panelOpenedAt = 0;
+
+  function onPanelMutations(muts) {
+    const frames = MSG_ANIMS[settings.msgAnim];
+    if (!frames || !panelEl || performance.now() - panelOpenedAt < 1200) return;
+    // only when reading the bottom; loading older history or jumping around stays still
+    if (panelEl.scrollHeight - panelEl.scrollTop - panelEl.clientHeight > 400) return;
+    const added = [];
+    for (const m of muts) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        const row = n.matches('[role="row"]') ? n : n.querySelector('[role="row"]');
+        if (row) added.push(row);
+      }
+    }
+    if (!added.length || added.length > 3) return; // bulk inserts are history, not new messages
+    const rows = panelEl.querySelectorAll('[role="row"]');
+    const tail = new Set([...rows].slice(-3));
+    for (const row of added) {
+      if (!tail.has(row)) continue;
+      const bubble = row.querySelector('[data-testid="msg-container"]') ?? row;
+      const sent = !!bubble.querySelector('[data-testid="msg-meta"] [aria-label]');
+      bubble.style.transformOrigin = sent && settings.chatLayout !== 'onesided' ? 'bottom right' : 'bottom left';
+      bubble.animate(frames, { duration: 240, easing: ENTER_EASING });
+    }
+  }
+
+  function watchPanel() {
+    const p = document.querySelector('[data-testid="conversation-panel-messages"]');
+    if (p === panelEl) return;
+    panelObs?.disconnect();
+    panelEl = p;
+    if (!p) return;
+    panelOpenedAt = performance.now();
+    if (settings.chatOpenAnim) {
+      p.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], {
+        duration: 220,
+        easing: ENTER_EASING,
+      });
+    }
+    panelObs = new MutationObserver(onPanelMutations);
+    panelObs.observe(p, { childList: true, subtree: true });
+  }
+  // chat switches come from clicks and keyboard shortcuts; the interval is a backstop
+  document.addEventListener('click', () => requestAnimationFrame(() => setTimeout(watchPanel, 30)), true);
+  document.addEventListener('keyup', () => setTimeout(watchPanel, 60), true);
+  setInterval(watchPanel, 1000);
+
+
+  /* ───────────────────────── interface motion and quality of life ───────────────────────── */
+
+  // Animations use the independent `translate`/`scale` properties: WhatsApp positions list rows with
+  // `transform`, and these compose with it instead of overriding it.
+  const REVEAL = [{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }];
+
+  function cascade(els, limit = 14) {
+    const vh = innerHeight;
+    const vis = els
+      .filter((el) => el.isConnected)
+      .map((el) => [el, el.getBoundingClientRect()])
+      .filter(([, r]) => r.height > 0 && r.bottom > 0 && r.top < vh)
+      .sort((a, b) => a[1].top - b[1].top)
+      .slice(0, limit);
+    vis.forEach(([el], i) => el.animate(REVEAL, { duration: 240, delay: i * 18, easing: ENTER_EASING, fill: 'backwards' }));
+  }
+
+  const ROWS = '[role="row"], [role="listitem"]';
+  // While the user types into a search box, collect the result rows WhatsApp adds and cascade only those,
+  // so rows that survive a keystroke stay still. The observer lives only for a moment after each input.
+  let armObs = null;
+  let armRows = [];
+  let armTimer = 0;
+  let armFlush = 0;
+  function armReveal(container) {
+    if (!settings.listReveal || !container) return;
+    if (!armObs || armObs.target !== container) {
+      armObs?.disconnect();
+      armObs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          for (const n of m.addedNodes) {
+            if (n.nodeType !== 1) continue;
+            if (n.matches(ROWS)) armRows.push(n);
+            else armRows.push(...n.querySelectorAll(ROWS));
+          }
+        }
+        clearTimeout(armFlush);
+        armFlush = setTimeout(() => {
+          const rows = armRows.filter((r) => !r.parentElement?.closest(ROWS));
+          armRows = [];
+          cascade(rows);
+        }, 40);
+      });
+      armObs.target = container;
+      armObs.observe(container, { childList: true, subtree: true });
+    }
+    clearTimeout(armTimer);
+    armTimer = setTimeout(() => {
+      armObs?.disconnect();
+      armObs = null;
+    }, 900);
+  }
+
+  document.addEventListener(
+    'input',
+    (e) => {
+      const t = e.target;
+      if (!(t instanceof Element) || t.closest('#main footer')) return;
+      armReveal(t.closest('[data-testid="drawer-right"]') ?? t.closest('#side'));
+    },
+    true,
+  );
+
+  // filter chips re-use the row nodes, so cascade whatever is on screen once the list has switched
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!settings.listReveal) return;
+      if (!e.target.closest?.('[data-testid="chat_list_filters_row"] button')) return;
+      setTimeout(() => cascade([...document.querySelectorAll('#pane-side [role="row"]')]), 60);
+    },
+    true,
+  );
+
+  // Photos: WhatsApp fades the full image in over the blurred preview; add a sharpening pass.
+  // Images that load in the first second of a chat are cached ones being painted, not downloads.
+  document.addEventListener(
+    'load',
+    (e) => {
+      const img = e.target;
+      if (!settings.mediaReveal || img.tagName !== 'IMG') return;
+      const box = img.closest('#main [data-testid="media-url-provider"], #main [data-testid="sticker-container"]');
+      if (!box) return;
+      const now = performance.now();
+      if (now - panelOpenedAt < 1000) return;
+      // one download swaps the image a few times (preview, then full size); sharpen once per photo
+      const cell = box.closest('[data-testid="media-album-grid-cell"], [data-testid="msg-container"]') ?? box;
+      if (now - (cell.__wrRevealAt ?? -1e9) < 2000) return;
+      cell.__wrRevealAt = now;
+      img.animate([{ filter: 'blur(12px) saturate(.7)', scale: '1.04' }, { filter: 'none', scale: '1' }], {
+        duration: 460,
+        easing: ENTER_EASING,
+      });
+    },
+    true,
+  );
+  // the download spinner mounts with its spin animation; pop it in instead of appearing at full size
+  document.addEventListener(
+    'animationstart',
+    (e) => {
+      if (!settings.mediaReveal) return;
+      const sp = e.target;
+      if (sp.dataset?.testid !== 'loading-spinner' || !sp.closest('#main')) return;
+      if (sp.__wrPopped) return;
+      sp.__wrPopped = true;
+      (sp.closest('[data-testid="media-state-pending"]') ?? sp).animate(
+        [{ opacity: 0, scale: '.6' }, { opacity: 1, scale: '1' }],
+        { duration: 220, easing: ENTER_EASING },
+      );
+    },
+    true,
+  );
+
+  function revealQuoted() {
+    if (!settings.composerReveal) return;
+    let tries = 0;
+    (function look() {
+      const q = document.querySelector('#main footer [data-testid="quoted-message"]');
+      if (q && !q.__wrShown) {
+        q.__wrShown = true;
+        // the preview sits in a wrapper that grows the composer; animate the wrapper so it all rises together
+        const box = q.closest('footer > * > *') ?? q;
+        box.animate([{ opacity: 0, translate: '0 14px' }, { opacity: 1, translate: '0 0' }], {
+          duration: 220,
+          easing: ENTER_EASING,
+        });
+      } else if (!q && tries++ < 10) requestAnimationFrame(look);
+    })();
+  }
+
+  const menuIcon = (name) =>
+    [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find((i) => i.querySelector('svg title')?.textContent === name);
+
+  // Telegram-style reply: open the message menu out of sight and press "Reply" for the user
+  async function replyTo(row) {
+    const btn = row.querySelector('[data-testid="icon-down-context"]');
+    if (!btn) return false;
+    const html = document.documentElement;
+    html.setAttribute('data-wr-quiet', '');
+    try {
+      btn.click();
+      for (let i = 0; i < 20; i++) {
+        const item = menuIcon('ic-reply');
+        if (item) {
+          item.click();
+          revealQuoted();
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      return false;
+    } finally {
+      setTimeout(() => html.removeAttribute('data-wr-quiet'), 60);
+    }
+  }
+
+  document.addEventListener(
+    'dblclick',
+    (e) => {
+      if (!settings.dblClickReply) return;
+      const t = e.target;
+      const row = t.closest?.('#main [role="row"]');
+      if (!row || !row.querySelector('[data-testid="msg-container"]')) return;
+      if (t.closest('a, button, [role="button"], img, video, canvas, input, [contenteditable="true"]')) return;
+      getSelection()?.removeAllRanges();
+      replyTo(row);
+    },
+    true,
+  );
+  // a menu "Reply" click also brings the preview in smoothly
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (e.isTrusted && e.target.closest?.('[role="menuitem"]')?.querySelector('svg title')?.textContent === 'ic-reply') revealQuoted();
+    },
+    true,
+  );
+
+  // Alt+Up/Down: previous/next chat in the list, in the order shown
+  function switchChat(dir) {
+    const pane = document.getElementById('pane-side');
+    if (!pane) return false;
+    const rows = [...pane.querySelectorAll('[role="row"]')]
+      .map((r) => [r, r.getBoundingClientRect().top])
+      .sort((a, b) => a[1] - b[1])
+      .map(([r]) => r);
+    if (!rows.length) return false;
+    const cur = rows.findIndex((r) => r.querySelector('[aria-selected="true"]'));
+    const target = cur < 0 ? rows[0] : rows[cur + dir];
+    if (!target) {
+      // the next row is not rendered yet: scroll one row and try again
+      pane.scrollBy({ top: dir * 72 });
+      requestAnimationFrame(() => requestAnimationFrame(() => switchChat(dir)));
+      return true;
+    }
+    const hit = target.querySelector('[tabindex="-1"]');
+    if (!hit) return false;
+    target.scrollIntoView({ block: 'nearest' });
+    // opening by keyboard leaves WhatsApp's keyboard cursor ring on the row; hide it until real keyboard
+    // navigation (Tab) or a click brings it back
+    document.documentElement.setAttribute('data-wr-kbswitch', '');
+    hit.focus();
+    hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    setTimeout(() => document.querySelector('#main footer [contenteditable="true"]')?.focus(), 250);
+    return true;
+  }
+
+  const clearKbSwitch = (e) => {
+    if (e.type === 'pointerdown' || e.key === 'Tab') document.documentElement.removeAttribute('data-wr-kbswitch');
+  };
+  document.addEventListener('pointerdown', clearKbSwitch, true);
+  document.addEventListener('keydown', clearKbSwitch, true);
+
+  function focusChatSearch() {
+    const box = document.querySelector('#side input[type="text"], #side [contenteditable="true"][role="textbox"]');
+    if (!box) return false;
+    box.focus();
+    box.select?.();
+    return true;
+  }
+
+  function openMessageSearch() {
+    const btn = [...document.querySelectorAll('#main header button, #main header [role="button"]')].find(
+      (b) => b.querySelector('svg title')?.textContent === 'ic-search',
+    );
+    btn?.click();
+    return !!btn;
+  }
+
+  // full date on hover of a message's time, from WhatsApp's own "[12:55, 18/12/2026] Name:" prefix
+  const DATE_ORDER = (() => {
+    try {
+      return new Intl.DateTimeFormat(document.documentElement.lang || navigator.language)
+        .formatToParts(new Date(2000, 10, 22))
+        .filter((p) => ['day', 'month', 'year'].includes(p.type))
+        .map((p) => p.type);
+    } catch {
+      return ['day', 'month', 'year'];
+    }
+  })();
+  function fullDate(pre) {
+    const m = /^\[([^,\]]+),\s*([^\]]+)\]/.exec(pre ?? '');
+    if (!m) return '';
+    const nums = m[2].split(/\D+/).filter(Boolean).map(Number);
+    const [hh, mm] = m[1].split(/\D+/).map(Number);
+    if (nums.length !== 3 || !Number.isFinite(hh)) return `${m[2]} ${m[1]}`;
+    const parts = Object.fromEntries(DATE_ORDER.map((k, i) => [k, nums[i]]));
+    if (parts.year < 100) parts.year += 2000;
+    let h = hh;
+    if (/pm/i.test(m[1]) && h < 12) h += 12;
+    if (/am/i.test(m[1]) && h === 12) h = 0;
+    const d = new Date(parts.year, parts.month - 1, parts.day, h, mm || 0);
+    if (Number.isNaN(+d)) return `${m[2]} ${m[1]}`;
+    return new Intl.DateTimeFormat(document.documentElement.lang || navigator.language, { dateStyle: 'full', timeStyle: 'short' }).format(d);
+  }
+  document.addEventListener(
+    'mouseover',
+    (e) => {
+      if (!settings.fullDateTooltip) return;
+      const meta = e.target.closest?.('#main [data-testid="msg-meta"]');
+      if (!meta || meta.title) return;
+      const pre = meta.closest('[role="row"]')?.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text');
+      const text = fullDate(pre);
+      if (text) meta.title = text;
+    },
+    true,
+  );
+
+  /* ───────────────────────── archive icon ───────────────────────── */
+
+  const ARCHIVE_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 5.2 19.1 3.6A1.5 1.5 0 0 0 18 3H6c-.5 0-.9.2-1.2.6L3.5 5.2A2 2 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.5-.2-.9-.5-1.3ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.1 5l.8-1h12.2l.8 1H5.1Z"/></svg>';
+  let archiveHost = null;
+
+  const nativeArchive = () => document.querySelector('#pane-side > [data-testid="chatlist-panel-archived-button"]');
+
+  function openArchive() {
+    const btn = nativeArchive();
+    if (!btn) return false;
+    btn.click();
+    if (archiveHost) archiveHost.hidden = true;
+    return true;
+  }
+
+  function ensureArchiveHost() {
+    if (archiveHost) return archiveHost;
+    archiveHost = document.createElement('div');
+    archiveHost.id = 'wr-archive';
+    archiveHost.hidden = true;
+    const root = archiveHost.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>
+button { all: unset; cursor: pointer; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 8px;
+  border-radius: 16px; color: var(--WDS-content-deemphasized, rgba(230,233,235,.6));
+  font: 600 11px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; transition: background .15s, color .15s; }
+button:hover, button:focus-visible { background: var(--WDS-surface-highlight, rgba(255,255,255,.06)); color: var(--WDS-content-default, #e6e9eb); }
+svg { width: 20px; height: 20px; fill: currentColor; }
+.n:empty { display: none; }
+:host([data-place="side"]) button { position: relative; width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 50%; }
+:host([data-place="side"]) svg { width: 22px; height: 22px; }
+:host([data-place="side"]) .n { position: absolute; top: 2px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 7px; font-size: 10px; line-height: 14px; text-align: center;
+  background: var(--WDS-surface-elevated-emphasized, #242626); color: var(--WDS-content-deemphasized, rgba(230,233,235,.6)); }
+:host([data-place="title"]) button { height: 40px; border-radius: 20px; }
+</style><button type="button">${ARCHIVE_SVG}<span class="n"></span></button>`;
+    const btn = root.querySelector('button');
+    btn.addEventListener('click', openArchive);
+    return archiveHost;
+  }
+
+  // Count and presence refresh: three lookups every 1.5s, nothing observed.
+  function syncArchive() {
+    const mode = effectiveArchiveMode(settings);
+    if (!ICON_PLACES.has(mode)) {
+      if (archiveHost) archiveHost.hidden = true;
+      return;
+    }
+    // Must live after <body> in tree order: an anchor that comes later in the document
+    // than the positioned element is ignored, and the icon would fall back to 0,0.
+    if (!document.body) return;
+    const host = ensureArchiveHost();
+    if (host.parentNode !== document.body) document.body.append(host);
+    host.dataset.place = mode;
+    const btn = nativeArchive();
+    const row = document.querySelector('[data-testid="chat_list_filters_row"]');
+    host.hidden = !btn || !row;
+    if (!btn) return;
+    const count = btn.querySelector(':scope > div > div:nth-child(3)')?.textContent.trim() ?? '';
+    const n = host.shadowRoot.querySelector('.n');
+    if (n.textContent !== count) n.textContent = count;
+    const label = btn.querySelector(':scope > div > div:nth-child(2)')?.textContent.trim() || 'Archived';
+    host.shadowRoot.querySelector('button').title = `${label} (Alt+A)`;
+  }
+  setInterval(syncArchive, 1500);
+  document.addEventListener('click', () => setTimeout(syncArchive, 400), true);
+
+  document.addEventListener(
+    'transitionrun',
+    (e) => {
+      if (!settings.holdLayoutAnimations || !LAYOUT_PROP.test(e.propertyName)) return;
+      if (e.target.closest?.('#main [role="row"]')) return;
+      for (const anim of e.target.getAnimations()) {
+        if (anim instanceof CSSTransition && anim.transitionProperty === e.propertyName) {
+          anim.finish();
+          stats.snapped++;
+        }
+      }
+    },
+    true,
+  );
+
+  /* ───────────────────────── settings panel ───────────────────────── */
+
+  // Each field lives in a tab and a group; `when` hides rows that do nothing in the
+  // current configuration, which is most of what kept the old single list so long.
+  const TABS = [
+    ['theme', 'Theme'],
+    ['chat', 'Chat'],
+    ['sidebar', 'Sidebar'],
+    ['list', 'List'],
+    ['viewer', 'Viewer'],
+    ['motion', 'Motion'],
+  ];
+
+  const anyBorder = (s) => s.bubbleBorderIn > 0 || s.bubbleBorderOut > 0;
+  const dockOn = (s) => s.navMode === 'hidden' && s.navDock;
+
+  const FIELDS = [
+    { tab: 'theme', group: 'Colors' },
+    { key: 'themeEnabled', label: 'Refined dark theme', type: 'checkbox' },
+    { key: 'background', label: 'Background', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'text', label: 'Text', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'accent', label: 'Accent', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'bubbleIn', label: 'Received bubble', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'bubbleOut', label: 'Sent bubble', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'wallpaperDoodles', label: 'Wallpaper doodles', type: 'range', min: 0, max: 12, step: 0.5, unit: '%', when: (s) => s.themeEnabled },
+    { tab: 'theme', group: 'Typography' },
+    { key: 'font', label: 'Interface font', type: 'select', options: () => fontOptions() },
+    { key: 'fontCustom', label: 'Font name', type: 'text', placeholder: 'e.g. Inter', when: (s) => s.font === CUSTOM_FONT },
+    { key: 'messageFontSize', label: 'Message text size', type: 'range', min: 12, max: 18, step: 0.5, unit: 'px' },
+
+    { tab: 'chat', group: 'Bubbles' },
+    { key: 'bubbleRadius', label: 'Corner radius', hint: '0 keeps WhatsApp tails', type: 'range', min: 0, max: 22, step: 1, unit: 'px' },
+    { key: 'bubbleGroupCorner', label: 'Tighter corner on group start', type: 'checkbox', when: (s) => s.bubbleRadius > 0 },
+    { key: 'sentStyle', label: 'Sent messages', type: 'select', options: SENT_STYLES },
+    { key: 'bubbleShadow', label: 'Shadow', type: 'select', options: SHADOW_OPTIONS },
+    { key: 'bubbleBorderIn', label: 'Border, received', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px' },
+    { key: 'bubbleBorderOut', label: 'Border, sent', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px' },
+    { key: 'bubbleBorderAlpha', label: 'Border strength', type: 'range', min: 2, max: 40, step: 1, unit: '%', when: anyBorder },
+    { key: 'bubblePadding', label: 'Extra padding', type: 'range', min: 0, max: 8, step: 1, unit: 'px' },
+    { key: 'metaOnHover', label: 'Show time only on hover', type: 'checkbox' },
+    { tab: 'chat', group: 'Motion' },
+    { key: 'msgAnim', label: 'New messages', type: 'select', options: MSG_ANIM_OPTIONS },
+    { key: 'chatOpenAnim', label: 'Fade in when switching chats', type: 'checkbox' },
+    { key: 'composerReveal', label: 'Slide up the reply preview', type: 'checkbox' },
+    { tab: 'chat', group: 'Shortcuts' },
+    { key: 'dblClickReply', label: 'Double-click a message to reply', type: 'checkbox' },
+    { key: 'chatSwitchKeys', label: 'Alt+\u2191/\u2193 previous and next chat', type: 'checkbox' },
+    { key: 'searchKeys', label: 'Ctrl+K search chats, Ctrl+F search in chat', type: 'checkbox' },
+    { key: 'fullDateTooltip', label: 'Full date when hovering a message time', type: 'checkbox' },
+    { tab: 'chat', group: 'Voice notes' },
+    { key: 'voiceSpeedMenu', label: 'Speed menu on voice notes', hint: '0.5× to 3×, remembered', type: 'checkbox' },
+    { tab: 'chat', group: 'Conversation' },
+    { key: 'chatLayout', label: 'Layout', type: 'select', options: CHAT_LAYOUTS },
+    { key: 'chatAvatars', label: 'Avatars beside messages', type: 'checkbox', when: (s) => s.chatLayout === 'onesided' },
+    { key: 'bubbleMaxWidth', label: 'Max bubble width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 900, step: 20, unit: 'px' },
+    { key: 'compactMessages', label: 'Compact message spacing', type: 'checkbox' },
+    { key: 'maxContentWidth', label: 'Max message width', hint: '0 is full width', type: 'range', min: 0, max: 1600, step: 40, unit: 'px' },
+
+    { tab: 'sidebar', group: 'Left bar' },
+    { key: 'navMode', label: 'Left bar', hint: 'Auto hide shows it at the left edge', type: 'select', options: NAV_MODES },
+    { key: 'navDock', label: 'Show a dock instead', type: 'checkbox', when: (s) => s.navMode === 'hidden' },
+    { key: 'dockChats', label: 'Chats', type: 'checkbox', sub: true, when: dockOn },
+    { key: 'dockCalls', label: 'Calls', type: 'checkbox', sub: true, when: dockOn },
+    { key: 'dockStatus', label: 'Status', type: 'checkbox', sub: true, when: dockOn },
+    { key: 'dockMedia', label: 'Media', type: 'checkbox', sub: true, when: dockOn },
+    { key: 'dockProfile', label: 'Profile and settings', type: 'checkbox', sub: true, when: dockOn },
+    { key: 'navShortcuts', label: 'Alt+1..7 switch sections', type: 'checkbox' },
+    { tab: 'sidebar', group: 'Hide sections' },
+    { key: 'hideStatus', label: 'Status', type: 'checkbox' },
+    { key: 'hideChannels', label: 'Channels', type: 'checkbox' },
+    { key: 'hideCommunities', label: 'Communities', type: 'checkbox' },
+    { key: 'hideMetaAI', label: 'Meta AI', type: 'checkbox' },
+    { key: 'hideDownloadBanner', label: 'Download app banner', type: 'checkbox' },
+    { tab: 'list', group: 'Filter chips' },
+    { key: 'filterMode', label: 'Style', type: 'select', options: FILTER_MODES },
+    { dynamic: 'chips', when: (s) => s.filterMode !== 'hidden' },
+    { key: 'filterShortcuts', label: 'Alt+PgUp/PgDn cycle filters', type: 'checkbox' },
+    { tab: 'list', group: 'Archive' },
+    { key: 'archiveMode', label: 'Archive button', hint: 'Alt+A always opens it', type: 'select', options: ARCHIVE_MODES },
+    { key: 'archiveShortcut', label: 'Alt+A opens archived', type: 'checkbox' },
+
+    { tab: 'viewer', group: 'Media viewer' },
+    { key: 'viewerBackdrop', label: 'Backdrop', type: 'select', options: BACKDROPS },
+    { key: 'viewerImmersive', label: 'Hide controls when idle', type: 'checkbox' },
+    { key: 'viewerTrimIcons', label: 'Hide react, pin, star, chat', type: 'checkbox' },
+    { key: 'viewerSmoothNav', label: 'Slide between photos, Home/End', type: 'checkbox' },
+    { key: 'viewerStrip', label: 'Thumbnail strip', type: 'select', options: STRIP_MODES },
+    { tab: 'viewer', group: 'Video' },
+    { key: 'videoAutoplay', label: 'Play when opened', type: 'checkbox' },
+    { key: 'videoLoopShort', label: 'Loop clips up to 30 s', type: 'checkbox' },
+    { key: 'videoRemember', label: 'Remember volume and speed', type: 'checkbox' },
+    { key: 'videoKeys', label: 'Keyboard controls', hint: 'K play, J/L seek, M mute, F fullscreen, < > speed, 0-9 jump, ↑↓ volume', type: 'checkbox' },
+    { key: 'videoSpeedMenu', label: 'Speed button on videos', type: 'checkbox' },
+    { tab: 'viewer', group: 'Media gallery' },
+    { key: 'hubLayout', label: 'Layout', hint: 'Compact shows more media at once', type: 'select', options: HUB_LAYOUTS },
+    { key: 'hubTile', label: 'Thumbnail size', type: 'range', min: 80, max: 240, step: 10, unit: 'px', when: (s) => s.hubLayout !== 'default' },
+    { key: 'hubDatePill', label: 'Show the date while scrolling', type: 'checkbox' },
+    { key: 'hubTidyHeaders', label: 'Single-line date headers', type: 'checkbox' },
+    { key: 'hubCaptionsOnHover', label: 'Names and details on hover only', type: 'checkbox' },
+
+    { tab: 'motion', group: 'Interface' },
+    { key: 'listReveal', label: 'Cascade search results and filter switches', type: 'checkbox' },
+    { key: 'mediaReveal', label: 'Sharpen photos in as they download', type: 'checkbox' },
+    { tab: 'motion', group: 'Motion' },
+    { key: 'popupPolish', label: 'Popup border, shadow, no wobble', type: 'checkbox' },
+    { key: 'holdLayoutAnimations', label: 'Single reflow on drawer open', type: 'checkbox' },
+    { key: 'smoothEnterMotions', label: 'Smoother enter curves', type: 'checkbox' },
+    { dynamic: 'stats' },
+  ];
+
+  const PANEL_CSS = `
+:host { all: initial; }
+* { box-sizing: border-box; }
+.panel {
+  --bg: var(--WDS-surface-default, #161717); --card: var(--WDS-surface-elevated-default, #1d1f1f);
+  --line: var(--WDS-lines-divider, rgba(255,255,255,.07)); --fg: var(--WDS-content-default, #e6e9eb);
+  --dim: var(--WDS-content-deemphasized, rgba(230,233,235,.58)); --hover: var(--WDS-surface-highlight, rgba(255,255,255,.06));
+  --field: var(--WDS-surface-elevated-emphasized, #242626);
+  position: fixed; top: 16px; right: 16px; z-index: 2147483647;
+  width: 400px; height: min(640px, calc(100vh - 32px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: 0 28px 70px -16px rgba(0,0,0,.65), 0 2px 10px rgba(0,0,0,.3);
+  font: 14px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  transform-origin: top right; animation: pop .22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.panel.docked { position: absolute; inset: 0; width: auto; height: auto; border: 0; border-radius: 0; box-shadow: none;
+  animation: slide .26s cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
+@keyframes slide { from { opacity: .4; transform: translateX(-24px); } }
+.panel[hidden] { display: none; }
+header { display: flex; align-items: center; gap: 6px; padding: 14px 14px 10px 18px; }
+.docked header { padding: 16px 16px 8px 8px; min-height: 64px; }
+h1 { flex: 1; font-size: 15px; font-weight: 600; margin: 0; white-space: nowrap; }
+.docked h1 { font-size: 20px; font-weight: 500; }
+.icon { all: unset; flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; cursor: pointer; color: var(--dim); }
+.icon:hover, .icon:focus-visible { background: var(--hover); color: var(--fg); }
+.icon svg { width: 20px; height: 20px; fill: currentColor; }
+.back { display: none; }
+.docked .back { display: grid; }
+.docked .close { display: none; }
+.searchbox { position: relative; margin: 0 14px 10px; }
+.searchbox svg { position: absolute; left: 12px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); fill: var(--dim); }
+.search { width: 100%; height: 36px; padding: 0 12px 0 36px; border-radius: 10px; border: 1px solid transparent;
+  background: var(--field); color: inherit; font: inherit; outline: none; transition: border-color .15s; }
+.search:focus { border-color: var(--accent); }
+.search::-webkit-search-cancel-button { filter: invert(1) opacity(.5); }
+nav { display: flex; gap: 2px; margin: 0 14px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+nav button { all: unset; flex: 1; text-align: center; padding: 8px 6px 10px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--dim);
+  white-space: nowrap; box-shadow: inset 0 -2px transparent; transition: color .15s, box-shadow .2s cubic-bezier(0.16, 1, 0.3, 1); }
+nav button:hover { color: var(--fg); }
+nav button[aria-selected="true"] { color: var(--fg); box-shadow: inset 0 -2px var(--accent); }
+.panel.searching nav { opacity: .35; pointer-events: none; }
+.body { flex: 1; overflow: auto; padding: 14px 14px 6px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.group { background: var(--card); border-radius: 12px; padding: 2px 14px; margin-bottom: 12px; }
+.group h2 { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--accent); margin: 12px 0 2px; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 44px; padding: 6px 0;
+  border-top: 1px solid var(--line); }
+.row.range { grid-template-columns: minmax(0, 1fr) 128px 46px; }
+.group h2 + .row, .chips > .row:first-child { border-top: 0; }
+.row.sub { min-height: 34px; padding: 2px 0 2px 16px; border-top: 0; color: var(--dim); }
+.row[hidden], .group[hidden], [data-tab][hidden] { display: none; }
+.row label { min-width: 0; overflow-wrap: anywhere; }
+.hint { display: block; margin-top: 2px; font-size: 12px; color: var(--dim); }
+input[type="color"] { width: 36px; height: 24px; border: 0; border-radius: 7px; padding: 0; background: none; cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 1px solid var(--line); border-radius: 7px; }
+input[type="range"] { appearance: none; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(var(--accent), var(--accent)) 0 / var(--fill, 0%) 100% no-repeat, var(--field); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); transition: transform .15s; }
+input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
+input[type="text"] { width: 168px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid transparent;
+  background: var(--field); color: inherit; font: inherit; outline: none; }
+input[type="text"]:focus { border-color: var(--accent); }
+input[type="checkbox"] { appearance: none; width: 36px; height: 20px; border-radius: 10px; margin: 0; cursor: pointer;
+  background: var(--field); box-shadow: inset 0 0 0 1px var(--line); position: relative; transition: background .18s; flex: none; }
+input[type="checkbox"]::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--dim); transition: transform .2s cubic-bezier(0.16, 1, 0.3, 1), background .18s; }
+input[type="checkbox"]:checked { background: var(--accent); box-shadow: none; }
+input[type="checkbox"]:checked::after { transform: translateX(16px); background: #fff; }
+select { appearance: none; max-width: 196px; height: 32px; padding: 0 30px 0 10px; border-radius: 8px; border: 1px solid transparent;
+  background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23aab' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") right 6px center / 18px no-repeat;
+  color: inherit; font: inherit; text-overflow: ellipsis; cursor: pointer; outline: none; }
+select:focus { border-color: var(--accent); }
+option { background: #1d1f1f; color: #e6e9eb; }
+.val { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.empty { color: var(--dim); text-align: center; padding: 32px 0; }
+.stats { color: var(--dim); font-size: 12px; padding: 10px 0; }
+footer { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px 14px 18px; gap: 8px; color: var(--dim); font-size: 12px;
+  border-top: 1px solid var(--line); }
+footer button { all: unset; cursor: pointer; padding: 6px 12px; border-radius: 8px; color: var(--fg); font-weight: 500; }
+footer button:hover { background: var(--hover); }
+`;
+
+  let panelRoot = null;
+
+  function makeInput(f) {
+    let input;
+    if (f.type === 'select') {
+      input = document.createElement('select');
+      const opts = typeof f.options === 'function' ? f.options() : f.options;
+      for (const [name, value] of opts) input.append(new Option(name, value));
+      input.value = settings[f.key];
+    } else {
+      input = document.createElement('input');
+      input.type = f.type;
+      if (f.type === 'checkbox') input.checked = !!settings[f.key];
+      else input.value = settings[f.key] ?? '';
+      if (f.type === 'range') Object.assign(input, { min: f.min, max: f.max, step: f.step });
+      if (f.placeholder) input.placeholder = f.placeholder;
+    }
+    input.id = `f-${f.key}`;
+    input.dataset.key = f.key;
+    return input;
+  }
+
+  function renderRow(f) {
+    if (f.dynamic) {
+      const box = document.createElement('div');
+      box.className = f.dynamic;
+      return box;
+    }
+    const row = document.createElement('div');
+    row.className = f.sub ? 'row sub' : f.type === 'range' ? 'row range' : 'row';
+    const label = document.createElement('label');
+    label.htmlFor = `f-${f.key}`;
+    label.textContent = f.label;
+    if (f.hint) {
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = f.hint;
+      label.append(hint);
+    }
+    row.append(label, makeInput(f));
+    if (f.type === 'range') {
+      const val = document.createElement('span');
+      val.className = 'val';
+      val.dataset.for = f.key;
+      val.textContent = `${settings[f.key]}${f.unit}`;
+      row.append(val);
+    }
+    return row;
+  }
+
+  // the filled part of a slider track, which Chrome does not draw on its own for styled ranges
+  const paintRange = (r) => r.style.setProperty('--fill', `${((r.value - r.min) / (r.max - r.min)) * 100}%`);
+
+  function buildPanel() {
+    const host = document.createElement('div');
+    host.id = 'wa-refined-panel';
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = PANEL_CSS;
+
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.hidden = true;
+    panel.innerHTML = `
+<header>
+<button class="icon back" title="Back"><svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg></button>
+<h1>WhatsApp Refined</h1>
+<button class="icon close" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+</header>
+<div class="searchbox"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5Zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9Z"/></svg>
+<input class="search" type="search" placeholder="Search settings" aria-label="Search settings"></div>
+<nav role="tablist">${TABS.map(([id, name]) => `<button role="tab" data-tab-btn="${id}">${name}</button>`).join('')}</nav>
+<div class="body"></div>
+<footer><span>Alt+Shift+W toggles this panel</span><button class="reset">Reset all</button></footer>`;
+
+    // tabs > groups > rows; rows keep a reference to their field for filtering
+    const body = panel.querySelector('.body');
+    const rows = [];
+    let tabEl = null;
+    let groupEl = null;
+    for (const f of FIELDS) {
+      if (f.group) {
+        tabEl = body.querySelector(`[data-tab="${f.tab}"]`);
+        if (!tabEl) {
+          tabEl = document.createElement('div');
+          tabEl.dataset.tab = f.tab;
+          body.append(tabEl);
+        }
+        groupEl = document.createElement('section');
+        groupEl.className = 'group';
+        groupEl.innerHTML = `<h2></h2>`;
+        groupEl.querySelector('h2').textContent = f.group;
+        tabEl.append(groupEl);
+        continue;
+      }
+      const el = renderRow(f);
+      rows.push([f, el]);
+      groupEl.append(el);
+    }
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No setting matches';
+    body.append(empty);
+    root.append(style, panel);
+
+    const search = panel.querySelector('.search');
+
+    function refresh() {
+      panel.style.setProperty('--accent', settings.accent || '#21c063');
+      for (const r of panel.querySelectorAll('input[type="range"]')) paintRange(r);
+      const q = search.value.trim().toLowerCase();
+      panel.classList.toggle('searching', !!q);
+      for (const [f, el] of rows) {
+        const relevant = !f.when || f.when(settings);
+        const text = f.dynamic ? (f.dynamic === 'chips' ? 'hide filter chip ' + el.textContent : '') : f.label + ' ' + (f.hint ?? '');
+        el.hidden = !relevant || (q && !text.toLowerCase().includes(q));
+      }
+      for (const g of body.querySelectorAll('.group')) {
+        const groupHit = q && g.querySelector('h2').textContent.toLowerCase().includes(q);
+        if (groupHit) for (const r of g.querySelectorAll('.row, .chips')) r.hidden = rows.find(([, el]) => el === r)?.[0].when?.(settings) === false;
+        g.hidden = ![...g.children].some((c) => c.tagName !== 'H2' && !c.hidden);
+      }
+      const active = settings.panelTab || 'theme';
+      for (const t of body.querySelectorAll('[data-tab]')) t.hidden = !q && t.dataset.tab !== active;
+      for (const b of panel.querySelectorAll('[data-tab-btn]')) b.setAttribute('aria-selected', String(b.dataset.tabBtn === active));
+      empty.hidden = !q || !!body.querySelector('.group:not([hidden])');
+    }
+
+    panel.querySelector('nav').addEventListener('click', (e) => {
+      const id = e.target.closest('[data-tab-btn]')?.dataset.tabBtn;
+      if (!id) return;
+      settings = { ...settings, panelTab: id };
+      save(settings);
+      body.scrollTop = 0;
+      refresh();
+    });
+    search.addEventListener('input', refresh);
+
+    let frame = 0;
+    panel.addEventListener('input', (e) => {
+      const el = e.target;
+      if (el === search) return;
+      if (el.dataset?.chip) {
+        const set = new Set(settings.hiddenFilters);
+        el.checked ? set.add(el.dataset.chip) : set.delete(el.dataset.chip);
+        settings = { ...settings, hiddenFilters: [...set] };
+        applyStyles();
+        save(settings);
+        return;
+      }
+      const key = el.dataset?.key;
+      if (!key) return;
+      const f = FIELDS.find((x) => x.key === key);
+      settings = {
+        ...settings,
+        [key]: f.type === 'checkbox' ? el.checked : f.type === 'range' ? Number(el.value) : el.value,
+      };
+      if (f.type === 'range') {
+        root.querySelector(`[data-for="${key}"]`).textContent = `${settings[key]}${f.unit}`;
+        paintRange(el);
+      }
+      refresh();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        applyStyles();
+        save(settings);
+      });
+    });
+
+    panel.querySelector('.close').addEventListener('click', () => togglePanel(false));
+    panel.querySelector('.back').addEventListener('click', () => togglePanel(false));
+    panel.querySelector('.reset').addEventListener('click', () => {
+      settings = { ...DEFAULTS };
+      save(settings);
+      applyStyles();
+      host.remove();
+      panelRoot = null;
+      togglePanel(true);
+    });
+    panel.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (search.value) {
+          search.value = '';
+          refresh();
+        } else togglePanel(false);
+      }
+    });
+    // keep WA's global shortcuts from firing while typing in the panel
+    for (const type of ['keydown', 'keyup', 'keypress']) panel.addEventListener(type, (e) => e.stopPropagation());
+
+    root.refresh = refresh;
+    // after <body> in tree order, so the docked mode can anchor to WA's side drawer
+    document.documentElement.append(host);
+    return root;
+  }
+
+  // mode: 'floating' (Alt+Shift+W, top right) or 'docked' (a page inside WA's settings column)
+  function togglePanel(force, mode = 'floating') {
+    panelRoot ??= buildPanel();
+    const panel = panelRoot.querySelector('.panel');
+    const show = force ?? panel.hidden;
+    panel.hidden = !show;
+    if (show) {
+      panelRoot.host.dataset.mode = mode;
+      panel.classList.toggle('docked', mode === 'docked');
+      panel.style.animation = 'none';
+      void panel.offsetWidth;
+      panel.style.animation = '';
+    } else {
+      delete panelRoot.host.dataset.mode;
+    }
+    if (show) {
+      renderChipToggles(panelRoot.querySelector('.chips'));
+      panelRoot.querySelector('.stats').textContent =
+        `This session: ${stats.held} layout animations held, ${stats.retimed} retimed, ${stats.snapped} snapped`;
+      panelRoot.refresh();
+      if (mode !== 'docked') panelRoot.querySelector('.search').focus();
+    }
+  }
+
+  /** Filter chips are per account (custom lists), so the toggles are built from the live row. */
+  function renderChipToggles(box) {
+    box.replaceChildren();
+    const chips = [...document.querySelectorAll('[data-testid="chat_list_filters_row"] button[aria-pressed]')]
+      .filter((b) => b.id && b.id !== 'all-filter');
+    for (const chip of chips) {
+      const row = document.createElement('div');
+      row.className = 'row sub';
+      const label = document.createElement('label');
+      label.textContent = `Hide "${chip.getAttribute('aria-label') || chip.textContent.replace(/\d+$/, '').trim() || chip.id}"`;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.chip = chip.id;
+      cb.checked = settings.hiddenFilters.includes(chip.id);
+      row.append(label, cb);
+      box.append(row);
+    }
+  }
+
+  /* ───────────────────────── entry in WhatsApp's own settings ───────────────────────── */
+
+  // WA's settings list (Perfil, Conta, Privacidade…) lives in data-testid="me-tab-drawer".
+  // Its "Atalhos do teclado" row is cloned, so the entry inherits WA's exact styling, then
+  // relabelled; it opens this panel docked over the same column, like a native settings page.
+  const pt = () => (document.documentElement.lang || navigator.language).startsWith('pt');
+  const TUNE_ICON =
+    '<path d="M3 17v2h6v-2H3ZM3 5v2h10V5H3Zm10 16v-2h8v-2h-8v-2h-2v6h2ZM7 9v2H3v2h4v2h2V9H7Zm14 4v-2H11v2h10Zm-6-4h2V7h4V5h-4V3h-2v6Z"/>';
+
+  function injectSettingsEntry() {
+    const drawer = document.querySelector('[data-testid="me-tab-drawer"]');
+    if (!drawer) {
+      if (panelRoot?.host.dataset.mode === 'docked') togglePanel(false);
+      return;
+    }
+    if (drawer.querySelector('[data-testid="li-wa-refined"]')) return;
+    const model = drawer.querySelector('[data-testid="li-keyboard-shortcuts"]');
+    if (!model) return;
+    const entry = model.cloneNode(true);
+    entry.setAttribute('data-testid', 'li-wa-refined');
+    entry.removeAttribute('aria-selected');
+    const svg = entry.querySelector('svg');
+    if (svg) {
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.innerHTML = `<title>wa-refined</title>${TUNE_ICON}`;
+    }
+    const texts = [...entry.querySelectorAll('span')].filter((el) => el.childElementCount === 0 && el.textContent.trim());
+    if (texts[0]) texts[0].textContent = 'WhatsApp Refined';
+    if (texts[1]) texts[1].textContent = pt() ? 'Tema, layout, mídia e atalhos' : 'Theme, layout, media and shortcuts';
+    entry.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePanel(true, 'docked');
+    });
+    model.after(entry);
+  }
+  setInterval(injectSettingsEntry, 1000);
+  document.addEventListener('click', () => setTimeout(injectSettingsEntry, 250), true);
+
+  /* ───────────────────────── sections: tagging, shortcuts, dock ───────────────────────── */
+
+  // Identify each sidebar button by what it shows: icon name for most, and for the two
+  // picture buttons, which section they sit in (Meta AI in the primary one, your profile
+  // photo in the footer). Tags go on the wrapper so hiding also removes badges.
+  const NAV_ICONS = {
+    'wds-ic-chat-filled': 'chats',
+    'wds-ic-chat': 'chats',
+    'ic-call': 'calls',
+    'wds-ic-status': 'status',
+    'wds-ic-channels': 'channels',
+    'wds-ic-communities': 'communities',
+  };
+  const NAV_ORDER = ['chats', 'calls', 'status', 'channels', 'communities', 'media', 'profile'];
+
+  function classifyNav(btn) {
+    const icon = btn.querySelector('svg title')?.textContent;
+    if (icon && NAV_ICONS[icon]) return NAV_ICONS[icon];
+    const footer = btn.closest('[data-testid="navbar-footer-section"]');
+    const picture = !!btn.querySelector('img') && !btn.querySelector('svg');
+    // the profile is the footer's last button; its photo can be a placeholder svg while it loads
+    if (footer) return [...footer.querySelectorAll('[data-navbar-item]')].at(-1) === btn ? 'profile' : 'media';
+    if (picture || /meta\s*ai/i.test(btn.getAttribute('aria-label') ?? '')) return 'metaai';
+    return null;
+  }
+
+  function tagNav() {
+    const map = {};
+    for (const btn of document.querySelectorAll('[data-navbar-item]')) {
+      const key = classifyNav(btn);
+      if (!key) continue;
+      map[key] = btn;
+      const wrap = btn.parentElement;
+      if (wrap && wrap.getAttribute('data-wr-nav') !== key) wrap.setAttribute('data-wr-nav', key);
+    }
+    return map;
+  }
+
+  // tag as soon as the navbar exists, so hidden sections never flash at startup
+  (function waitForNav(tries = 0) {
+    if (Object.keys(tagNav()).length || tries > 240) return;
+    setTimeout(() => waitForNav(tries + 1), 250);
+  })();
+  // WhatsApp adds buttons late (Calls) and swaps the profile placeholder for the photo, so keep tags current
+  setInterval(tagNav, 2000);
+
+  function clickNav(n) {
+    const btn = tagNav()[NAV_ORDER[n]];
+    btn?.click();
+    return !!btn;
+  }
+
+  /* dock: replaces the hidden left bar with the sections you pick, bottom-left */
+  let dockHost = null;
+  let dockKey = '';
+  const DOCK_ITEMS = [
+    ['chats', 'dockChats'],
+    ['calls', 'dockCalls'],
+    ['status', 'dockStatus'],
+    ['media', 'dockMedia'],
+    ['profile', 'dockProfile'],
+  ];
+
+  function ensureDock() {
+    if (dockHost) return dockHost;
+    dockHost = document.createElement('div');
+    dockHost.id = 'wr-dock';
+    dockHost.hidden = true;
+    const root = dockHost.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>
+.dock { display: flex; gap: 2px; padding: 4px; border-radius: 16px;
+  background: var(--WDS-surface-elevated-emphasized, #242626);
+  border: 1px solid var(--WDS-lines-outline-deemphasized, rgba(255,255,255,.08));
+  box-shadow: 0 10px 28px -6px rgba(0,0,0,.55); }
+button { all: unset; position: relative; width: 36px; height: 36px; border-radius: 12px; cursor: pointer;
+  display: grid; place-items: center; color: var(--WDS-content-deemphasized, rgba(230,233,235,.6));
+  transition: background .15s, color .15s; }
+button:hover, button:focus-visible { background: var(--WDS-surface-highlight, rgba(255,255,255,.06)); color: var(--WDS-content-default, #e6e9eb); }
+button[aria-current="true"] { color: var(--WDS-content-default, #e6e9eb); background: var(--WDS-surface-highlight, rgba(255,255,255,.06)); }
+svg { width: 22px; height: 22px; }
+img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; }
+.dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--WDS-accent, #21c063);
+  box-shadow: 0 0 0 2px var(--WDS-surface-elevated-emphasized, #242626); display: none; }
+button.unread .dot { display: block; }
+</style><div class="dock" role="toolbar"></div>`;
+    root.querySelector('.dock').addEventListener('click', (e) => {
+      const key = e.target.closest?.('button')?.dataset.key;
+      if (key) tagNav()[key]?.click();
+      setTimeout(syncDock, 150);
+    });
+    return dockHost;
+  }
+
+  function syncDock() {
+    const on = settings.navMode === 'hidden' && settings.navDock;
+    if (!on) {
+      if (dockHost) dockHost.hidden = true;
+      return;
+    }
+    if (!document.body) return;
+    const nav = tagNav();
+    const host = ensureDock();
+    if (host.parentNode !== document.body) document.body.append(host);
+    const keys = DOCK_ITEMS.filter(([key, opt]) => settings[opt] && nav[key]).map(([key]) => key);
+    host.hidden = keys.length === 0;
+    const bar = host.shadowRoot.querySelector('.dock');
+
+    // rebuild only when the set of buttons changes; icons are copied from WA's own buttons
+    if (keys.join() !== dockKey) {
+      dockKey = keys.join();
+      bar.replaceChildren(
+        ...keys.map((key) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.dataset.key = key;
+          b.title = nav[key].getAttribute('aria-label') ?? key;
+          const art = nav[key].querySelector('svg, img');
+          if (art) b.append(art.cloneNode(true));
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          b.append(dot);
+          return b;
+        }),
+      );
+    }
+    for (const b of bar.children) {
+      const native = nav[b.dataset.key];
+      b.setAttribute('aria-current', String(native?.getAttribute('data-navbar-item-selected') === 'true'));
+      // WA renders unread counts and status dots as the button's next sibling
+      b.classList.toggle('unread', !!native?.nextElementSibling);
+      if (b.dataset.key === 'profile') {
+        const src = native?.querySelector('img')?.src;
+        const img = b.querySelector('img');
+        if (src && img && img.src !== src) img.src = src;
+      }
+    }
+  }
+  setInterval(syncDock, 1500);
+
+  // Avatar URLs for the one-sided layout: yours from the profile button, the other
+  // person's from the conversation header. In groups WA draws its own sender avatars;
+  // when any are present, ours are skipped for received messages (data-wr-native-avatars).
+  function syncConversationAvatars() {
+    if (settings.chatLayout !== 'onesided' || !settings.chatAvatars) return;
+    const main = document.querySelector('#main');
+    if (!main) return;
+    const me = tagNav().profile?.querySelector('img')?.src;
+    const peer = main.querySelector('[data-testid="conversation-header-avatar"] img, header img')?.src;
+    const set = (name, url) => {
+      const v = url ? `url("${url.replace(/"/g, '%22')}")` : 'none';
+      if (main.style.getPropertyValue(name) !== v) main.style.setProperty(name, v);
+    };
+    set('--wr-avatar-me', me);
+    set('--wr-avatar-peer', peer);
+    const native = !!main.querySelector('[role="row"] img:not([data-testid="msg-container"] img)');
+    main.toggleAttribute('data-wr-native-avatars', native);
+  }
+  setInterval(syncConversationAvatars, 1500);
+  document.addEventListener('click', () => setTimeout(syncConversationAvatars, 500), true);
+  document.addEventListener('click', () => setTimeout(syncDock, 400), true);
+
+  function cycleFilter(dir) {
+    const chips = [...document.querySelectorAll('[data-testid="chat_list_filters_row"] button[aria-pressed]')]
+      .filter((b) => b.id !== 'new-filter' && !settings.hiddenFilters.includes(b.id));
+    if (!chips.length) return;
+    const i = chips.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+    chips[(i + dir + chips.length) % chips.length].click();
+  }
+
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (viewerKey(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (settings.searchKeys && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        if ((e.code === 'KeyK' && focusChatSearch()) || (e.code === 'KeyF' && openMessageSearch())) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      let handled = false;
+      if (!e.shiftKey && settings.chatSwitchKeys && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+        handled = switchChat(e.code === 'ArrowDown' ? 1 : -1);
+      } else
+      if (e.shiftKey && e.code === 'KeyW') {
+        togglePanel();
+        handled = true;
+      } else if (!e.shiftKey && settings.navShortcuts && /^Digit[1-7]$/.test(e.code)) {
+        handled = clickNav(Number(e.code.slice(5)) - 1);
+      } else if (!e.shiftKey && settings.archiveShortcut && e.code === 'KeyA') {
+        handled = openArchive();
+      } else if (!e.shiftKey && settings.filterShortcuts && (e.code === 'PageUp' || e.code === 'PageDown')) {
+        cycleFilter(e.code === 'PageDown' ? 1 : -1);
+        handled = true;
+      }
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true,
+  );
+
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('Settings (Alt+Shift+W)', () => togglePanel(true));
+  }
+})();
