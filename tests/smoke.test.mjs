@@ -1,0 +1,70 @@
+// Smoke test: runs the userscript the way Tampermonkey does (strict mode, at document-start, with
+// GM_* functions) inside jsdom, then opens the settings panel. Catches startup crashes and
+// strict-mode errors, which Tampermonkey hides from the page console.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+
+const source = readFileSync(new URL('../whatsapp-web-refined.user.js', import.meta.url), 'utf8');
+
+const opened = [];
+after(() => opened.forEach((w) => w.close()));
+
+function boot(stored = null) {
+  const dom = new JSDOM('<!doctype html><html lang="pt-BR"><head></head><body><div id="app"></div></body></html>', {
+    url: 'https://web.whatsapp.com/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  opened.push(w);
+  // at document-start the body does not exist yet
+  w.document.body.remove();
+
+  const store = new Map(stored ? [['wa-refined-settings', JSON.stringify(stored)]] : []);
+  const commands = [];
+  const errors = [];
+  w.GM_getValue = (k, d) => (store.has(k) ? store.get(k) : d);
+  w.GM_setValue = (k, v) => store.set(k, v);
+  w.GM_registerMenuCommand = (name, fn) => commands.push({ name, fn });
+  w.unsafeWindow = w;
+  w.HTMLCanvasElement.prototype.getContext = () => ({ font: '', measureText: () => ({ width: 10 }) });
+  w.addEventListener('error', (e) => errors.push(e.error ?? e.message));
+
+  w.eval(source);
+  return { w, store, commands, errors };
+}
+
+test('header declares the metadata Tampermonkey needs', () => {
+  const header = source.slice(0, source.indexOf('// ==/UserScript=='));
+  for (const key of ['@name', '@version', '@match', '@run-at', '@updateURL', '@downloadURL', '@icon']) {
+    assert.match(header, new RegExp(`// ${key}\\s+\\S`), `missing ${key}`);
+  }
+});
+
+test('starts without errors and injects the stylesheet', () => {
+  const { w, errors } = boot();
+  assert.deepEqual(errors, []);
+  const style = w.document.getElementById('wa-refined');
+  assert.ok(style, 'stylesheet element exists');
+  assert.match(style.textContent, /--WDS-/, 'theme tokens are written');
+});
+
+test('settings panel opens from the menu command', () => {
+  const { w, commands } = boot();
+  assert.ok(commands.length > 0, 'a menu command is registered');
+  w.document.documentElement.append(w.document.createElement('body'));
+  commands[0].fn();
+  const host = w.document.getElementById('wa-refined-panel');
+  assert.ok(host?.shadowRoot, 'panel host with shadow root exists');
+  const panel = host.shadowRoot.querySelector('.panel');
+  assert.equal(panel.hidden, false, 'panel is visible');
+  assert.ok(panel.querySelectorAll('[data-key]').length > 40, 'settings are rendered');
+});
+
+test('stored settings are migrated and applied', () => {
+  const { w } = boot({ archiveMode: 'icon', panelTab: 'nope', hubLayout: 'side' });
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.match(css, /align-items: flex-end/, 'side gallery layout is applied');
+});

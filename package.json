@@ -1,0 +1,23 @@
+{
+  "name": "whatsapp-web-refined",
+  "version": "0.12.0",
+  "private": true,
+  "description": "Userscript that refines WhatsApp Web: theme, layout, media, shortcuts and motion.",
+  "license": "MIT",
+  "author": "lucasvhol",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucasvhol/whatsapp-web-refined.git"
+  },
+  "type": "module",
+  "scripts": {
+    "check": "node --check whatsapp-web-refined.user.js",
+    "test": "npm run check && node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
