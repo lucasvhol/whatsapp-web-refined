@@ -174,7 +174,7 @@ npm test          # syntax check plus smoke tests (CI runs this)
 |---|---|
 | `whatsapp-web-refined.user.js` | The userscript, also the install and update URL |
 | `tests/smoke.test.mjs` | Boots the script in jsdom, checks the header, the stylesheet, the settings panel and settings migration |
-| `assets/` | Project icon, SVG source and the PNG used by Tampermonkey |
+| `assets/` | Project icon, SVG source and the PNG used by Tampermonkey; `assets/legacy/` keeps the previous icon |
 | `.github/workflows/ci.yml` | Runs the tests on every push and pull request |
 | `CHANGELOG.md` | Version history |
 

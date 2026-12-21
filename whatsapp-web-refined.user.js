@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.12.0
+// @version      0.12.1
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
