@@ -118,3 +118,24 @@ test('grip visibility rules are valid CSS (no nested :has)', () => {
     assert.doesNotMatch(line, /:has\([^)]*:has\(/, `nested :has in: ${line}`);
   }
 });
+
+test('the + beside the title toggles the Refined settings panel', async () => {
+  const { w, errors } = boot();
+  const body = w.document.createElement('body');
+  body.innerHTML =
+    '<div id="app"><header data-testid="chatlist-header"><header><div><div data-testid="drawer-title-body"><h2>WhatsApp</h2></div></div></header></header></div>';
+  w.document.documentElement.append(body);
+  w.document.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  const host = w.document.getElementById('wr-quickmenu');
+  assert.ok(host && !host.hidden, 'button is shown on the chat list');
+  const btn = host.shadowRoot.querySelector('button');
+  btn.click();
+  const panel = () => w.document.getElementById('wa-refined-panel').shadowRoot.querySelector('.panel');
+  assert.equal(panel().hidden, false, 'first click opens the panel');
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
+  btn.click();
+  assert.equal(panel().hidden, true, 'second click closes it');
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(errors, []);
+});

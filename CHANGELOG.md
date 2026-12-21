@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.15.2 - 2026-12-21
+
+### Changed
+
+- The **+** beside the WhatsApp title now opens and closes the WhatsApp Refined settings panel, instead of WhatsApp's own menu. It turns into × while the panel is open.
+
 ## 0.15.1 - 2026-12-21
 
 ### Fixed

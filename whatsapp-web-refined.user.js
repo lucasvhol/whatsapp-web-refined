@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.15.1
+// @version      0.15.2
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -135,7 +135,7 @@
     hubTidyHeaders: true,         // single-line date headers
     archiveMode: 'title',         // default | compact | title | side | filters | hidden
     archiveShortcut: true,        // Alt+A
-    titleMenuButton: true,        // + beside the WhatsApp title, opens the ⋮ menu there
+    titleMenuButton: true,        // + beside the WhatsApp title, opens the Refined settings panel
     hideStatus: false,
     hideChannels: true,
     hideCommunities: true,
@@ -460,7 +460,7 @@ ${mode === 'filters' ? '[data-testid="chat_list_filters_row"] { padding-inline-e
   }
 
   // Quick menu: our + button sits right after the title (the wordmark, or the plain title text
-  // where WA shows no wordmark) and opens WA's own ⋮ menu. Hidden wherever the title is covered.
+  // where WA shows no wordmark) and toggles the Refined settings panel. Hidden wherever the title is covered.
   const TITLE_HDR = 'header[data-testid="chatlist-header"]:not(:has([data-testid="navbar-primary-section"]))';
   function quickMenuCss(s) {
     if (!s.titleMenuButton) return '#wr-quickmenu { display: none !important; }';
@@ -1756,46 +1756,9 @@ svg { width: 20px; height: 20px; fill: currentColor; }
   const PLUS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>';
   let quickHost = null;
 
-  // the ⋮ button: in the title's sibling block, not the new chat (+) button next to it
-  const nativeMenuButton = () =>
-    document.querySelector(
-      `${TITLE_HDR} [data-testid="drawer-title-body"] ~ * button:not([data-testid="new-chat-prefetch-wrapper"] button)`,
-    );
-
-  // WA places the menu from its trigger's getBoundingClientRect, and keeps re-applying that
-  // position, so moving the popover afterwards does not stick. For the few frames it takes
-  // to open, the ⋮ button reports our button's rect instead (matched by attribute, which
-  // also works when the script runs in an isolated world).
-  async function openQuickMenu(anchor) {
-    const btn = nativeMenuButton();
-    if (!btn) return;
-    const r = anchor.getBoundingClientRect();
-    let restore = () => {};
-    try {
-      const proto = pageWin.Element.prototype;
-      const own = proto.getBoundingClientRect;
-      const Rect = pageWin.DOMRect;
-      proto.getBoundingClientRect = function () {
-        return this.hasAttribute?.('data-wr-menu-proxy') ? new Rect(r.x, r.y, r.width, r.height) : own.call(this);
-      };
-      btn.setAttribute('data-wr-menu-proxy', '');
-      restore = () => {
-        proto.getBoundingClientRect = own;
-        btn.removeAttribute('data-wr-menu-proxy');
-      };
-    } catch {
-      /* page realm not reachable: the menu opens under ⋮ */
-    }
-    try {
-      btn.click();
-      for (let f = 0; f < 30 && !document.querySelector('[role="menu"]'); f++) await nextFrame();
-      await nextFrame();
-      await nextFrame();
-    } finally {
-      restore();
-    }
-  }
-  const nextFrame = () => new Promise((res) => requestAnimationFrame(res));
+  // only shown on the chat list, which is the one place this header (and its title) exists
+  const chatListTitle = () => document.querySelector(`${TITLE_HDR} [data-testid="drawer-title-body"]`);
+  const panelVisible = () => panelRoot?.querySelector('.panel')?.hidden === false;
 
   function ensureQuickHost() {
     if (quickHost) return quickHost;
@@ -1810,17 +1773,10 @@ button:hover, button:focus-visible, button[aria-expanded="true"] {
   background: var(--WDS-surface-highlight, rgba(255,255,255,.06)); color: var(--WDS-content-default, #e6e9eb); }
 svg { width: 20px; height: 20px; fill: currentColor; transition: transform .2s cubic-bezier(0.16, 1, 0.3, 1); }
 button[aria-expanded="true"] svg { transform: rotate(45deg); }
-</style><button type="button" aria-haspopup="menu" aria-expanded="false">${PLUS_SVG}</button>`;
-    const btn = root.querySelector('button');
-    // WA closes its open menu on any outside click, this one included, so a click while the
-    // menu is open only has to not reopen it
-    let wasOpen = false;
-    btn.addEventListener('pointerdown', () => (wasOpen = !!document.querySelector('[role="menu"]')));
-    btn.addEventListener('click', (e) => {
-      if (e.detail === 0) wasOpen = !!document.querySelector('[role="menu"]'); // keyboard
-      if (wasOpen) return;
-      btn.ariaExpanded = 'true';
-      openQuickMenu(btn);
+</style><button type="button" aria-haspopup="dialog" aria-expanded="false" title="WhatsApp Refined (Alt+Shift+W)" aria-label="WhatsApp Refined">${PLUS_SVG}</button>`;
+    root.querySelector('button').addEventListener('click', () => {
+      togglePanel();
+      syncQuickMenu();
     });
     return quickHost;
   }
@@ -1834,18 +1790,15 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     if (!document.body) return;
     const host = ensureQuickHost();
     if (host.parentNode !== document.body) document.body.append(host);
-    const native = nativeMenuButton();
-    host.hidden = !native;
-    if (!native) return;
+    host.hidden = !chatListTitle();
     const btn = host.shadowRoot.querySelector('button');
-    const label = native.getAttribute('aria-label') || 'Menu';
-    if (btn.title !== label) btn.title = btn.ariaLabel = label;
-    if (btn.ariaExpanded === 'true' && !document.querySelector('[role="menu"]')) btn.ariaExpanded = 'false';
+    const open = String(panelVisible());
+    if (btn.ariaExpanded !== open) btn.ariaExpanded = open;
   }
   setInterval(syncQuickMenu, 1500);
-  // the menu closes on a click or Escape; refresh the open state right after
-  document.addEventListener('click', () => setTimeout(syncQuickMenu, 250), true);
-  document.addEventListener('keydown', (e) => e.key === 'Escape' && setTimeout(syncQuickMenu, 250), true);
+  // the panel also closes from its own buttons, Escape and Alt+Shift+W
+  document.addEventListener('click', () => setTimeout(syncQuickMenu, 50), true);
+  document.addEventListener('keydown', (e) => (e.key === 'Escape' || e.code === 'KeyW') && setTimeout(syncQuickMenu, 50), true);
 
   document.addEventListener(
     'transitionrun',
@@ -1952,7 +1905,7 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'archiveMode', label: 'Archive button', hint: 'Alt+A always opens it', type: 'select', options: ARCHIVE_MODES },
     { key: 'archiveShortcut', label: 'Alt+A opens archived', type: 'checkbox' },
     { tab: 'list', group: 'Top bar' },
-    { key: 'titleMenuButton', label: 'Menu button beside the title', hint: 'A + that opens the ⋮ menu', type: 'checkbox' },
+    { key: 'titleMenuButton', label: 'Settings button beside the title', hint: 'A + that opens this panel', type: 'checkbox' },
 
     { tab: 'viewer', group: 'Media viewer' },
     { key: 'viewerBackdrop', label: 'Backdrop', type: 'select', options: BACKDROPS },
