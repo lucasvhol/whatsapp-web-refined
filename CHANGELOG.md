@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.13.0 - 2026-12-21
+
+### Added
+
+- Resizable panels: drag the right edge of the chat list or the edge of the contact and group info panel, or set their widths in **Chat → Panels**. Double-click an edge to reset.
+- Contact and group info can open as a centered popup, with its own width and height. A click outside closes it.
+
 ## 0.12.1 - 2026-12-21
 
 ### Changed

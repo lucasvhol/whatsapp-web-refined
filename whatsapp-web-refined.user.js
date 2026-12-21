@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.12.1
+// @version      0.13.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -55,6 +55,11 @@
  *          the filter row with CSS anchor positioning and forwards clicks to the native one,
  *          because #pane-side clips anything moved out of it.
  *
+ * Panels   The main screen is a flex row: navbar, div > #side (30%), div > #main, and
+ *          data-testid="drawer-right" for contact and group info. Sizes are set on those boxes;
+ *          the centered info popup makes drawer-right position: fixed, since its content sits in
+ *          absolutely positioned layers that follow the box.
+ *
  * Known limit: chat list rows are virtualized with a JS-computed fixed height (76px),
  * so their height cannot change from CSS. Compact mode tightens the conversation instead.
  */
@@ -92,6 +97,11 @@
     chatLayout: 'classic',        // classic | onesided (Telegram style, everything on the left)
     chatAvatars: true,            // avatar beside the first bubble of each group, in onesided layout
     bubbleMaxWidth: 0,            // px cap on bubble width, 0 keeps WA's 65%
+    listWidth: 0,                 // px, chat list column; 0 keeps WhatsApp's 30%
+    infoLayout: 'side',           // side | center: contact and group info beside the chat or as a centered popup
+    infoWidth: 0,                 // px; 0 keeps WhatsApp's width beside the chat, 600px as a popup
+    infoHeight: 85,               // % of the window, popup only
+    resizeGrips: true,            // drag the edge of the chat list and the info panel to resize them
     viewerBackdrop: 'blur',       // opaque | translucent | blur
     viewerImmersive: true,
     viewerTrimIcons: true,
@@ -153,6 +163,9 @@
   const SENT_STYLES = [['Filled', 'filled'], ['Tinted', 'tinted'], ['Outlined', 'outlined']];
   const BACKDROPS = [['Opaque', 'opaque'], ['Translucent', 'translucent'], ['Blur', 'blur']];
   const HUB_LAYOUTS = [['Original', 'default'], ['Compact, centered', 'centered'], ['Compact, side panel', 'side']];
+  const INFO_LAYOUTS = [['Beside the chat', 'side'], ['Centered popup', 'center']];
+  // Panel size limits in px. The conversation keeps MAIN_MIN so it never collapses.
+  const PANEL_LIMITS = { list: 260, info: 320, infoHeight: 300, main: 360, popupWidth: 600 };
   const STRIP_MODES = [['Centered', 'centered'], ['Centered, small', 'compact'], ['Original', 'default'], ['Hidden', 'hidden']];
   const LOOP_MAX_S = 30;
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -538,6 +551,60 @@ html[data-wr-idle] ${V} { cursor: none; }`);
     return css.join('\n');
   }
 
+  // Chat list and contact/group info sizes. The main screen is a flex row:
+  // [navbar] [div > #side, flex 0 0 30%] [div > #main, flex 1] [drawer-right]. drawer-right
+  // is always present; while closed it holds one empty <span>, while open its content sits in
+  // absolutely positioned layers that fill it, so changing its box resizes or moves the panel.
+  // Sizes read --wr-*-w/h first, which the drag grips set while dragging (see startGripDrag).
+  const LIST_SEL = 'div:has(> #side)';
+  const INFO_OPEN = '[data-testid="drawer-right"]:has(> span > *)';
+  const OVERLAYS = '[data-wr-viewer], [data-testid="media-viewer-modal"], [data-testid="media-hub-modal"], [role="dialog"]';
+
+  function panelsCss(s) {
+    const L = PANEL_LIMITS;
+    const css = [`${LIST_SEL} { anchor-name: --wr-list; }\n${INFO_OPEN} { anchor-name: --wr-info; }`];
+    const center = s.infoLayout === 'center';
+    if (s.listWidth > 0) {
+      css.push(`${LIST_SEL} { flex: 0 1 var(--wr-list-w, ${s.listWidth}px) !important; min-width: ${L.list}px !important; max-width: none !important; }`);
+    }
+    if (s.listWidth > 0 || (!center && s.infoWidth > 0)) {
+      css.push(`${LIST_SEL} + div { min-width: ${L.main}px !important; }`);
+    }
+    if (!center && s.infoWidth > 0) {
+      css.push(`${INFO_OPEN} { flex: 0 1 var(--wr-info-w, ${s.infoWidth}px) !important; min-width: ${L.info}px !important; max-width: none !important; }`);
+    }
+    if (center) {
+      const w = s.infoWidth > 0 ? s.infoWidth : L.popupWidth;
+      // The 100vmax spread shadow dims the page behind the popup without an extra element. z-index 400
+      // sits in WA's own layer: above the chat, below the media viewer and gallery (500).
+      css.push(`
+${INFO_OPEN} {
+  position: fixed !important; inset: 0 !important; margin: auto !important; z-index: 400 !important;
+  width: min(var(--wr-info-w, ${w}px), calc(100vw - 32px)) !important; min-width: 0 !important; max-width: none !important;
+  height: min(var(--wr-info-h, ${s.infoHeight}vh), calc(100vh - 32px)) !important; flex: none !important;
+  border-radius: 16px !important; overflow: hidden !important;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .45), 0 28px 70px -16px rgba(0, 0, 0, .65), 0 0 0 1px ${alpha(s.text, 0.08)} !important;
+  animation: wr-info-pop .24s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+@keyframes wr-info-pop { from { opacity: 0; transform: scale(.96); } }`);
+    }
+    if (s.resizeGrips) {
+      css.push(`
+:is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { position: fixed; z-index: 1001; }
+#wr-grip-list { position-anchor: --wr-list; top: anchor(top); bottom: anchor(bottom); left: calc(anchor(right) - 3px); width: 6px; cursor: col-resize; }
+#wr-grip-info { position-anchor: --wr-info; top: anchor(top); bottom: anchor(bottom); left: calc(anchor(${center ? 'right' : 'left'}) - 3px); width: 6px; cursor: col-resize; }
+#wr-grip-info-h { position-anchor: --wr-info; left: anchor(left); right: anchor(right); top: calc(anchor(bottom) - 3px); height: 6px; cursor: row-resize; }
+${center ? '' : '#wr-grip-info-h { display: none !important; }'}
+html:not(:has(#side)) #wr-grip-list, html:not(:has(${INFO_OPEN})) :is(#wr-grip-info, #wr-grip-info-h),
+html:has(${OVERLAYS}) :is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { display: none !important; }
+html[data-wr-resizing] { cursor: var(--wr-resize-cursor) !important; user-select: none !important; }
+html[data-wr-resizing] #app { pointer-events: none; }`);
+    } else {
+      css.push(':is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { display: none !important; }');
+    }
+    return css.join('\n');
+  }
+
   // fall back to the top bar when the chosen anchor is hidden or moved by another option
   const effectiveArchiveMode = (s) => {
     if (s.archiveMode === 'filters' && s.filterMode === 'hidden') return 'title';
@@ -673,7 +740,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 }`);
     }
 
-    css.push(archiveCss(s), viewerCss(s));
+    css.push(archiveCss(s), viewerCss(s), panelsCss(s));
     // double-click reply opens the message menu for a moment; keep it invisible
     css.push('html[data-wr-quiet] :is([role="menu"], [role="application"]:has([role="menu"])) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
@@ -697,6 +764,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     if (!styleEl.isConnected) document.documentElement.append(styleEl);
     if (typeof syncArchive === 'function') queueMicrotask(syncArchive);
     if (typeof syncDock === 'function') queueMicrotask(syncDock);
+    if (typeof syncGrips === 'function') queueMicrotask(syncGrips);
     if (typeof syncConversationAvatars === 'function') queueMicrotask(syncConversationAvatars);
   };
   applyStyles();
@@ -1679,6 +1747,12 @@ svg { width: 20px; height: 20px; fill: currentColor; }
     { key: 'bubbleMaxWidth', label: 'Max bubble width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 900, step: 20, unit: 'px' },
     { key: 'compactMessages', label: 'Compact message spacing', type: 'checkbox' },
     { key: 'maxContentWidth', label: 'Max message width', hint: '0 is full width', type: 'range', min: 0, max: 1600, step: 40, unit: 'px' },
+    { tab: 'chat', group: 'Panels' },
+    { key: 'listWidth', label: 'Chat list width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 1200, step: 10, unit: 'px' },
+    { key: 'infoLayout', label: 'Contact and group info', type: 'select', options: INFO_LAYOUTS },
+    { key: 'infoWidth', label: 'Info width', hint: '0 keeps the default', type: 'range', min: 0, max: 1400, step: 10, unit: 'px' },
+    { key: 'infoHeight', label: 'Info height', type: 'range', min: 40, max: 100, step: 1, unit: '%', when: (s) => s.infoLayout === 'center' },
+    { key: 'resizeGrips', label: 'Drag panel edges to resize', hint: 'Double-click an edge to reset', type: 'checkbox' },
 
     { tab: 'sidebar', group: 'Left bar' },
     { key: 'navMode', label: 'Left bar', hint: 'Auto hide shows it at the left edge', type: 'select', options: NAV_MODES },
@@ -2258,6 +2332,156 @@ button.unread .dot { display: block; }
   setInterval(syncConversationAvatars, 1500);
   document.addEventListener('click', () => setTimeout(syncConversationAvatars, 500), true);
   document.addEventListener('click', () => setTimeout(syncDock, 400), true);
+
+  /* ───────────────────────── panel resize grips ───────────────────────── */
+
+  // Three thin grips anchored to the chat list's right edge and the info panel's edges. While
+  // dragging, the new size goes into a CSS variable on <html> (no stylesheet rebuild per frame)
+  // and is saved to the setting on release.
+  const GRIPS = {
+    list: { id: 'wr-grip-list', key: 'listWidth', axis: 'x', prop: '--wr-list-w' },
+    info: { id: 'wr-grip-info', key: 'infoWidth', axis: 'x', prop: '--wr-info-w' },
+    infoH: { id: 'wr-grip-info-h', key: 'infoHeight', axis: 'y', prop: '--wr-info-h' },
+  };
+  const gripHosts = {};
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+
+  function gripBounds(kind) {
+    const L = PANEL_LIMITS;
+    const vw = window.innerWidth;
+    const list = document.querySelector('#side')?.parentElement?.getBoundingClientRect();
+    const info = document.querySelector(INFO_OPEN)?.getBoundingClientRect();
+    const center = settings.infoLayout === 'center';
+    if (kind === 'list') {
+      const sideInfo = !center && info ? info.width : 0;
+      return [L.list, vw - (list?.left ?? 0) - L.main - sideInfo];
+    }
+    if (kind === 'info') return center ? [L.info, vw - 32] : [L.info, vw - (list?.right ?? 0) - L.main];
+    return [L.infoHeight, window.innerHeight - 32];
+  }
+
+  function startGripDrag(kind, e) {
+    if (e.button !== 0) return;
+    const g = GRIPS[kind];
+    const target = kind === 'list' ? document.querySelector('#side')?.parentElement : document.querySelector(INFO_OPEN);
+    if (!target) return;
+    e.preventDefault();
+    const rect = target.getBoundingClientRect();
+    const start = g.axis === 'x' ? rect.width : rect.height;
+    const origin = g.axis === 'x' ? e.clientX : e.clientY;
+    // the list grows to the right, the side panel to the left, the centered popup on both sides
+    const center = settings.infoLayout === 'center';
+    const factor = kind === 'list' ? 1 : center ? 2 : -1;
+    const [lo, hi] = gripBounds(kind);
+    const root = document.documentElement;
+    const host = gripHosts[kind];
+    let size = start;
+
+    // the size rules only exist once the setting is non-zero, so seed it with the current size
+    if (kind !== 'infoH' && !settings[g.key]) {
+      settings = { ...settings, [g.key]: Math.round(start) };
+      applyStyles();
+    }
+    root.style.setProperty(g.prop, `${Math.round(start)}px`);
+    root.style.setProperty('--wr-resize-cursor', g.axis === 'x' ? 'col-resize' : 'row-resize');
+    root.setAttribute('data-wr-resizing', '');
+    host.setAttribute('data-drag', '');
+    host.setPointerCapture(e.pointerId);
+
+    const move = (ev) => {
+      size = clamp(start + ((g.axis === 'x' ? ev.clientX : ev.clientY) - origin) * factor, lo, hi);
+      root.style.setProperty(g.prop, `${Math.round(size)}px`);
+    };
+    const end = () => {
+      host.removeEventListener('pointermove', move);
+      host.removeEventListener('pointerup', end);
+      host.removeEventListener('pointercancel', end);
+      host.removeAttribute('data-drag');
+      root.removeAttribute('data-wr-resizing');
+      const value = kind === 'infoH' ? clamp(Math.round((size / window.innerHeight) * 100), 40, 100) : Math.round(size / 10) * 10;
+      setPanelSetting(g.key, value);
+      root.style.removeProperty(g.prop);
+    };
+    host.addEventListener('pointermove', move);
+    host.addEventListener('pointerup', end);
+    host.addEventListener('pointercancel', end);
+  }
+
+  // saves a setting changed outside the panel and mirrors it into the panel's slider, if open
+  function setPanelSetting(key, value) {
+    settings = { ...settings, [key]: value };
+    save(settings);
+    applyStyles();
+    const input = panelRoot?.querySelector(`#f-${key}`);
+    if (!input) return;
+    input.value = value;
+    const f = FIELDS.find((x) => x.key === key);
+    const val = panelRoot.querySelector(`[data-for="${key}"]`);
+    if (val) val.textContent = `${value}${f.unit}`;
+    if (input.type === 'range') paintRange(input);
+  }
+
+  function ensureGrip(kind) {
+    if (gripHosts[kind]) return gripHosts[kind];
+    const host = document.createElement('div');
+    host.id = GRIPS[kind].id;
+    host.attachShadow({ mode: 'open' }).innerHTML = `<style>
+:host { display: block; touch-action: none; }
+.bar { position: absolute; inset: ${GRIPS[kind].axis === 'x' ? '0 2px' : '2px 0'}; border-radius: 2px; background: transparent;
+  transition: background .15s .1s; }
+:host(:hover) .bar, :host([data-drag]) .bar { background: var(--WDS-accent, #21c063); }
+</style><div class="bar"></div>`;
+    host.title = 'Drag to resize, double-click to reset';
+    host.addEventListener('pointerdown', (e) => startGripDrag(kind, e));
+    host.addEventListener('dblclick', () => setPanelSetting(GRIPS[kind].key, DEFAULTS[GRIPS[kind].key]));
+    gripHosts[kind] = host;
+    return host;
+  }
+
+  // Like the archive icon, the grips must come after <body> in tree order for anchoring to work.
+  function syncGrips() {
+    if (!settings.resizeGrips || !document.body) return;
+    for (const kind of Object.keys(GRIPS)) {
+      const host = ensureGrip(kind);
+      if (host.parentNode !== document.body) document.body.append(host);
+    }
+  }
+  setInterval(syncGrips, 1500);
+
+  // Centered info popup: a click outside closes it, like any modal, and does not reach the chat behind.
+  let swallowClick = false;
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (settings.infoLayout !== 'center' || e.button !== 0) return;
+      const info = document.querySelector(INFO_OPEN);
+      const t = e.target;
+      if (!info || !(t instanceof Element) || info.contains(t)) return;
+      if (t.closest(`${OVERLAYS}, [data-wr-strip-bar], [role="menu"], [role="application"], #wa-refined-panel, [id^="wr-grip"]`)) return;
+      const buttons = [...info.querySelectorAll('header button, header [role="button"]')].reverse();
+      const byIcon = (re) => buttons.find((b) => re.test(b.querySelector('svg title')?.textContent ?? ''));
+      const close = byIcon(/close/) ?? byIcon(/back/);
+      if (!close) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close.click(); // before arming the swallow, which would eat this synthetic click too
+      swallowClick = true;
+      setTimeout(() => (swallowClick = false), 600);
+    },
+    true,
+  );
+  for (const type of ['mousedown', 'mouseup', 'click']) {
+    document.addEventListener(
+      type,
+      (e) => {
+        if (!swallowClick) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (type === 'click') swallowClick = false;
+      },
+      true,
+    );
+  }
 
   function cycleFilter(dir) {
     const chips = [...document.querySelectorAll('[data-testid="chat_list_filters_row"] button[aria-pressed]')]
