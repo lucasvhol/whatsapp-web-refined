@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.15.0 - 2026-12-21
+
+### Added
+
+- Avatars-only chat list, like Telegram: drag the list edge all the way left, or turn it on in **Chat → Panels**. Unread chats show a count or a dot on the avatar, or nothing. Settings, archived and new chat open at full width.
+- Hide message previews in the chat list, leaving the name, time and unread count.
+
 ## 0.14.0 - 2026-12-21
 
 ### Added

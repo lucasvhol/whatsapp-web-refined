@@ -86,6 +86,15 @@ test('default panel settings leave WhatsApp sizes alone', () => {
   assert.doesNotMatch(css, /--wr-info-w/, 'no info width rule');
 });
 
+test('avatars-only chat list and hidden previews are applied from settings', () => {
+  const { w, errors } = boot({ listAvatarsOnly: true, listUnreadBadge: 'dot', listHidePreviews: true });
+  assert.deepEqual(errors, []);
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.match(css, /html\[data-wr-avatars\]:not\(:has\(\[data-testid="drawer-left"\] header\)\) div:has\(> #side\) \{ flex: 0 0 84px/, 'list narrows to avatars');
+  assert.match(css, /\[data-testid="icon-unread-count"\] \{ font-size: 0 !important; width: 12px/, 'unread count shows as a dot');
+  assert.match(css, /\[data-testid="cell-frame-secondary"\] > :not\(\[role="gridcell"\]\) \{ display: none/, 'previews are hidden');
+});
+
 test('theme also writes the -RGB token twins WhatsApp reads for translucent layers', () => {
   const { w } = boot({ background: '#1e2225' });
   const css = w.document.getElementById('wa-refined').textContent;
