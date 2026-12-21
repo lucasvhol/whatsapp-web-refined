@@ -45,7 +45,7 @@ Tampermonkey checks this repository for updates on its own.
 | ↔️ | **Panels** | Resize the chat list and the contact or group info panel by dragging their edges, or with sliders. Show contact and group info as a centered popup instead of a side panel. |
 | 🪄 | **Telegram layout** | Optional one-sided chat with every message on the left and avatars beside each group. Double-click a message to reply. |
 | 🧭 | **Left bar** | Visible, auto hide at the screen edge, or hidden with a small dock for the sections you pick. Hide Status, Channels, Communities and Meta AI individually. |
-| 🏷️ | **Chat list** | Filter chips as pills, compact pills, tabs or hidden, with individual chips hidden. Archive as a row, a compact row, or a small icon in the top bar, left bar or filter bar. |
+| 🏷️ | **Chat list** | Filter chips as pills, compact pills, tabs or hidden, with individual chips hidden. Archive as a row, a compact row, or a small icon in the top bar, left bar or filter bar. A **+** beside the title opens the main menu. |
 | 🖼️ | **Media viewer** | Blurred or translucent backdrop, controls that hide when idle, trimmed toolbar, sliding transitions between photos, a centered thumbnail strip. |
 | 🎬 | **Video** | Plays when opened, loops clips up to 30 seconds, remembers volume and speed, speed button, YouTube-style keys. |
 | 🎙️ | **Voice notes** | The speed button opens a menu from 0.5× to 3× instead of cycling, and your choice is remembered. |
@@ -90,7 +90,7 @@ Open **Settings → WhatsApp Refined** inside WhatsApp, or press `Alt` + `Shift`
 | **Theme** | Colors, wallpaper doodles, interface font, message text size |
 | **Chat** | Bubbles, layout, avatars, widths, panel sizes and the info popup, message motion, voice notes, shortcuts |
 | **Sidebar** | Left bar mode, dock items, section shortcuts, hidden sections |
-| **List** | Filter chip style and hidden chips, archive placement |
+| **List** | Filter chip style and hidden chips, archive placement, the menu button beside the title |
 | **Viewer** | Media viewer, video, media gallery |
 | **Motion** | Interface animations, popup polish, reflow and easing controls |
 
