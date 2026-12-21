@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.16.0 - 2026-12-21
+
+### Added
+
+- With message previews hidden, the chat list can be resized down to 180 px, and **Adapt rows to narrow widths** rearranges rows below 320 px: a slimmer avatar column, the time under the name, and the pin and unread badges on that line.
+
+### Changed
+
+- Settings panel copy and spacing: clearer option names and hints, sliders on their own line, readouts that say **Default**, **None**, **Off** or **Full** instead of 0, and indented sub-options.
+- Chat list options moved to **List → Chat list**, and contact and group info options to their own **Chat → Contact and group info** group.
+
 ## 0.15.2 - 2026-12-21
 
 ### Changed
