@@ -9,6 +9,16 @@ All notable changes to this project are documented here. The format follows [Kee
 - Avatars-only chat list, like Telegram: drag the list edge all the way left, or turn it on in **Chat → Panels**. Unread chats show a count or a dot on the avatar, or nothing. Settings, archived and new chat open at full width.
 - Hide message previews in the chat list, leaving the name, time and unread count.
 
+## 0.14.0 - 2026-12-21
+
+### Added
+
+- A **+** button right after the WhatsApp title opens WhatsApp's main menu (new group, starred messages, select chats, and so on) right under it. Turn it off in **List → Top bar**.
+
+### Fixed
+
+- The loading screen showed dark boxes around the WhatsApp logo with a custom background. The theme now also sets the `-RGB` versions of WhatsApp's color tokens, which the logo shimmer and other translucent layers read.
+
 ## 0.13.0 - 2026-12-21
 
 ### Added

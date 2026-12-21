@@ -94,3 +94,19 @@ test('avatars-only chat list and hidden previews are applied from settings', () 
   assert.match(css, /\[data-testid="icon-unread-count"\] \{ font-size: 0 !important; width: 12px/, 'unread count shows as a dot');
   assert.match(css, /\[data-testid="cell-frame-secondary"\] > :not\(\[role="gridcell"\]\) \{ display: none/, 'previews are hidden');
 });
+
+test('theme also writes the -RGB token twins WhatsApp reads for translucent layers', () => {
+  const { w } = boot({ background: '#1e2225' });
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.match(css, /--WDS-background-wash-inset-RGB: 30, 34, 37 !important;/, 'loading shimmer token is themed');
+  assert.doesNotMatch(css, /--WDS-surface-highlight-RGB/, 'translucent values get no -RGB twin');
+});
+
+test('quick menu button is anchored to the title and can be turned off', () => {
+  const on = boot().w.document.getElementById('wa-refined').textContent;
+  assert.match(on, /\[data-testid="wa-wordmark"\] svg \{ anchor-name: --wr-title; \}/);
+  assert.match(on, /#wr-quickmenu \{\n  position: fixed; position-anchor: --wr-title;/);
+  const off = boot({ titleMenuButton: false }).w.document.getElementById('wa-refined').textContent;
+  assert.match(off, /#wr-quickmenu \{ display: none !important; \}/);
+  assert.doesNotMatch(off, /--wr-title/);
+});
