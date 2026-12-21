@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.15.2
+// @version      0.16.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -101,6 +101,7 @@
     listAvatarsOnly: false,       // Telegram-style narrow list with avatars only
     listUnreadBadge: 'count',     // count | dot | off, on the avatar while the list shows avatars only
     listHidePreviews: false,      // drop the last message line: name, time and unread count only
+    listAutoCompact: true,        // with previews hidden, rows rearrange when the list gets narrow
     infoLayout: 'side',           // side | center: contact and group info beside the chat or as a centered popup
     infoWidth: 0,                 // px; 0 keeps WhatsApp's width beside the chat, 600px as a popup
     infoHeight: 85,               // % of the window, popup only
@@ -167,11 +168,14 @@
   const SENT_STYLES = [['Filled', 'filled'], ['Tinted', 'tinted'], ['Outlined', 'outlined']];
   const BACKDROPS = [['Opaque', 'opaque'], ['Translucent', 'translucent'], ['Blur', 'blur']];
   const HUB_LAYOUTS = [['Original', 'default'], ['Compact, centered', 'centered'], ['Compact, side panel', 'side']];
-  const INFO_LAYOUTS = [['Beside the chat', 'side'], ['Centered popup', 'center']];
+  const INFO_LAYOUTS = [['Side panel', 'side'], ['Centered popup', 'center']];
   // Panel size limits in px. The conversation keeps MAIN_MIN so it never collapses.
   const PANEL_LIMITS = { list: 260, info: 320, infoHeight: 300, main: 360, popupWidth: 600 };
   // Avatars-only list: its width, and the width below which dragging the list edge snaps to it.
-  const AVATAR_LIST = { width: 84, snap: 200 };
+  const AVATAR_LIST = { width: 84, snap: 200, snapCompact: 140 };
+  // Without previews a row needs less room, so the list may get narrower before it snaps to avatars.
+  const listMin = (s) => (s.listHidePreviews ? 180 : PANEL_LIMITS.list);
+  const avatarSnap = (s) => (s.listHidePreviews ? AVATAR_LIST.snapCompact : AVATAR_LIST.snap);
   const UNREAD_BADGES = [['Count', 'count'], ['Dot', 'dot'], ['Hidden', 'off']];
   const STRIP_MODES = [['Centered', 'centered'], ['Centered, small', 'compact'], ['Original', 'default'], ['Hidden', 'hidden']];
   const LOOP_MAX_S = 30;
@@ -598,7 +602,7 @@ html[data-wr-idle] ${V} { cursor: none; }`);
     const css = [`${LIST_SEL} { anchor-name: --wr-list; }\n${INFO_OPEN} { anchor-name: --wr-info; }`];
     const center = s.infoLayout === 'center';
     if (s.listWidth > 0) {
-      css.push(`:is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 1 var(--wr-list-w, ${s.listWidth}px) !important; min-width: ${L.list}px !important; max-width: none !important; }
+      css.push(`:is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 1 var(--wr-list-w, ${s.listWidth}px) !important; min-width: ${listMin(s)}px !important; max-width: none !important; }
 ${DRAWER_LEFT} + [data-testid="drawer-middle"] { min-width: ${L.main}px !important; }`);
     }
     if (s.listWidth > 0 || (!center && s.infoWidth > 0)) {
@@ -676,6 +680,23 @@ ${ON} ${FRAME} > div:nth-child(2) { visibility: hidden !important; flex: 0 0 0 !
       css.push(`
 ${FRAME} [data-testid="cell-frame-secondary"] > :not([role="gridcell"]) { display: none !important; }
 ${FRAME} [data-testid="cell-frame-secondary"] { justify-content: flex-end !important; }`);
+      if (s.listAutoCompact) {
+        // The list is a size container, so rows adapt to its width however it was set (slider, drag,
+        // window size). Below 320px: a slimmer avatar column, the time on its own line under the
+        // name, and the pin and unread badges lifted onto that line. The 76px row height stays.
+        const NARROW = `html:not([data-wr-avatars]) ${FRAME}`;
+        css.push(`
+#pane-side { container: wr-list / inline-size; }
+@container wr-list (max-width: 320px) {
+  ${NARROW} { margin-inline: 6px !important; }
+  ${NARROW} > div:first-child > div { padding-inline: 4px 10px !important; }
+  ${NARROW} > div:nth-child(2) [role="gridcell"]:has(> [data-testid="cell-frame-title"]) { flex-wrap: wrap !important; }
+  ${NARROW} [data-testid="cell-frame-title"] { flex: 1 0 100% !important; }
+  ${NARROW} [data-testid="cell-frame-primary-detail"] { margin: 0 !important; line-height: 20px; }
+  ${NARROW} [data-testid="cell-frame-secondary"] { margin-top: -20px !important; pointer-events: none; }
+  ${NARROW} [data-testid="cell-frame-secondary"] > * { pointer-events: auto; }
+}`);
+      }
     }
     return css.join('\n');
   }
@@ -1837,102 +1858,105 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'background', label: 'Background', type: 'color', when: (s) => s.themeEnabled },
     { key: 'text', label: 'Text', type: 'color', when: (s) => s.themeEnabled },
     { key: 'accent', label: 'Accent', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'bubbleIn', label: 'Received bubble', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'bubbleOut', label: 'Sent bubble', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'wallpaperDoodles', label: 'Wallpaper doodles', type: 'range', min: 0, max: 12, step: 0.5, unit: '%', when: (s) => s.themeEnabled },
+    { key: 'bubbleIn', label: 'Received messages', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'bubbleOut', label: 'Sent messages', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'wallpaperDoodles', label: 'Wallpaper pattern', hint: 'The doodles behind the chat', type: 'range', min: 0, max: 12, step: 0.5, unit: '%', zero: 'Off', when: (s) => s.themeEnabled },
     { tab: 'theme', group: 'Typography' },
-    { key: 'font', label: 'Interface font', type: 'select', options: () => fontOptions() },
-    { key: 'fontCustom', label: 'Font name', type: 'text', placeholder: 'e.g. Inter', when: (s) => s.font === CUSTOM_FONT },
+    { key: 'font', label: 'Font', type: 'select', options: () => fontOptions() },
+    { key: 'fontCustom', label: 'Font name', type: 'text', placeholder: 'e.g. Inter', sub: true, when: (s) => s.font === CUSTOM_FONT },
     { key: 'messageFontSize', label: 'Message text size', type: 'range', min: 12, max: 18, step: 0.5, unit: 'px' },
 
     { tab: 'chat', group: 'Bubbles' },
-    { key: 'bubbleRadius', label: 'Corner radius', hint: '0 keeps WhatsApp tails', type: 'range', min: 0, max: 22, step: 1, unit: 'px' },
-    { key: 'bubbleGroupCorner', label: 'Tighter corner on group start', type: 'checkbox', when: (s) => s.bubbleRadius > 0 },
-    { key: 'sentStyle', label: 'Sent messages', type: 'select', options: SENT_STYLES },
+    { key: 'bubbleRadius', label: 'Corner radius', type: 'range', min: 0, max: 22, step: 1, unit: 'px', zero: 'WhatsApp tails' },
+    { key: 'bubbleGroupCorner', label: 'Sharper corner on the first message', hint: 'Marks where a group of messages starts', type: 'checkbox', when: (s) => s.bubbleRadius > 0 },
+    { key: 'sentStyle', label: 'Sent message style', type: 'select', options: SENT_STYLES },
     { key: 'bubbleShadow', label: 'Shadow', type: 'select', options: SHADOW_OPTIONS },
-    { key: 'bubbleBorderIn', label: 'Border, received', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px' },
-    { key: 'bubbleBorderOut', label: 'Border, sent', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px' },
-    { key: 'bubbleBorderAlpha', label: 'Border strength', type: 'range', min: 2, max: 40, step: 1, unit: '%', when: anyBorder },
-    { key: 'bubblePadding', label: 'Extra padding', type: 'range', min: 0, max: 8, step: 1, unit: 'px' },
-    { key: 'metaOnHover', label: 'Show time only on hover', type: 'checkbox' },
+    { key: 'bubbleBorderIn', label: 'Received border', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px', zero: 'None' },
+    { key: 'bubbleBorderOut', label: 'Sent border', type: 'range', min: 0, max: 3, step: 0.5, unit: 'px', zero: 'None' },
+    { key: 'bubbleBorderAlpha', label: 'Border opacity', type: 'range', min: 2, max: 40, step: 1, unit: '%', when: anyBorder },
+    { key: 'bubblePadding', label: 'Extra inner padding', type: 'range', min: 0, max: 8, step: 1, unit: 'px', zero: 'None' },
+    { key: 'metaOnHover', label: 'Show the time only on hover', type: 'checkbox' },
+    { tab: 'chat', group: 'Conversation' },
+    { key: 'chatLayout', label: 'Message layout', type: 'select', options: CHAT_LAYOUTS },
+    { key: 'chatAvatars', label: 'Avatars beside messages', type: 'checkbox', sub: true, when: (s) => s.chatLayout === 'onesided' },
+    { key: 'compactMessages', label: 'Tighter message spacing', type: 'checkbox' },
+    { key: 'bubbleMaxWidth', label: 'Bubble width limit', type: 'range', min: 0, max: 900, step: 20, unit: 'px', zero: 'Default' },
+    { key: 'maxContentWidth', label: 'Conversation width', hint: 'Centers the messages on wide windows', type: 'range', min: 0, max: 1600, step: 40, unit: 'px', zero: 'Full' },
+    { tab: 'chat', group: 'Contact and group info' },
+    { key: 'infoLayout', label: 'Open as', type: 'select', options: INFO_LAYOUTS },
+    { key: 'infoWidth', label: 'Width', type: 'range', min: 0, max: 1400, step: 10, unit: 'px', zero: 'Default' },
+    { key: 'infoHeight', label: 'Height', hint: 'Share of the window', type: 'range', min: 40, max: 100, step: 1, unit: '%', when: (s) => s.infoLayout === 'center' },
     { tab: 'chat', group: 'Motion' },
-    { key: 'msgAnim', label: 'New messages', type: 'select', options: MSG_ANIM_OPTIONS },
+    { key: 'msgAnim', label: 'New message animation', type: 'select', options: MSG_ANIM_OPTIONS },
     { key: 'chatOpenAnim', label: 'Fade in when switching chats', type: 'checkbox' },
-    { key: 'composerReveal', label: 'Slide up the reply preview', type: 'checkbox' },
+    { key: 'composerReveal', label: 'Animate the reply preview', type: 'checkbox' },
+    { tab: 'chat', group: 'Voice notes' },
+    { key: 'voiceSpeedMenu', label: 'Speed menu', hint: 'Pick 0.5× to 3×, remembered between notes', type: 'checkbox' },
     { tab: 'chat', group: 'Shortcuts' },
     { key: 'dblClickReply', label: 'Double-click a message to reply', type: 'checkbox' },
-    { key: 'chatSwitchKeys', label: 'Alt+\u2191/\u2193 previous and next chat', type: 'checkbox' },
-    { key: 'searchKeys', label: 'Ctrl+K search chats, Ctrl+F search in chat', type: 'checkbox' },
-    { key: 'fullDateTooltip', label: 'Full date when hovering a message time', type: 'checkbox' },
-    { tab: 'chat', group: 'Voice notes' },
-    { key: 'voiceSpeedMenu', label: 'Speed menu on voice notes', hint: '0.5× to 3×, remembered', type: 'checkbox' },
-    { tab: 'chat', group: 'Conversation' },
-    { key: 'chatLayout', label: 'Layout', type: 'select', options: CHAT_LAYOUTS },
-    { key: 'chatAvatars', label: 'Avatars beside messages', type: 'checkbox', when: (s) => s.chatLayout === 'onesided' },
-    { key: 'bubbleMaxWidth', label: 'Max bubble width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 900, step: 20, unit: 'px' },
-    { key: 'compactMessages', label: 'Compact message spacing', type: 'checkbox' },
-    { key: 'maxContentWidth', label: 'Max message width', hint: '0 is full width', type: 'range', min: 0, max: 1600, step: 40, unit: 'px' },
-    { tab: 'chat', group: 'Panels' },
-    { key: 'listWidth', label: 'Chat list width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 1200, step: 10, unit: 'px', when: (s) => !s.listAvatarsOnly },
-    { key: 'listAvatarsOnly', label: 'Chat list shows avatars only', hint: 'Or drag the list edge all the way left', type: 'checkbox' },
-    { key: 'listUnreadBadge', label: 'Unread on avatars', type: 'select', options: UNREAD_BADGES, sub: true, when: (s) => s.listAvatarsOnly },
-    { key: 'listHidePreviews', label: 'Hide message previews', hint: 'Name, time and unread count only', type: 'checkbox' },
-    { key: 'infoLayout', label: 'Contact and group info', type: 'select', options: INFO_LAYOUTS },
-    { key: 'infoWidth', label: 'Info width', hint: '0 keeps the default', type: 'range', min: 0, max: 1400, step: 10, unit: 'px' },
-    { key: 'infoHeight', label: 'Info height', type: 'range', min: 40, max: 100, step: 1, unit: '%', when: (s) => s.infoLayout === 'center' },
-    { key: 'resizeGrips', label: 'Drag panel edges to resize', hint: 'Double-click an edge to reset', type: 'checkbox' },
+    { key: 'chatSwitchKeys', label: 'Switch chats', hint: 'Alt + \u2191 / \u2193', type: 'checkbox' },
+    { key: 'searchKeys', label: 'Search shortcuts', hint: 'Ctrl + K searches chats, Ctrl + F the open chat', type: 'checkbox' },
+    { key: 'fullDateTooltip', label: 'Full date on message times', hint: 'Shown when you hover the time', type: 'checkbox' },
 
     { tab: 'sidebar', group: 'Left bar' },
-    { key: 'navMode', label: 'Left bar', hint: 'Auto hide shows it at the left edge', type: 'select', options: NAV_MODES },
-    { key: 'navDock', label: 'Show a dock instead', type: 'checkbox', when: (s) => s.navMode === 'hidden' },
+    { key: 'navMode', label: 'Left bar', hint: 'Auto hide reveals it at the screen edge', type: 'select', options: NAV_MODES },
+    { key: 'navDock', label: 'Show a dock in its place', type: 'checkbox', sub: true, when: (s) => s.navMode === 'hidden' },
     { key: 'dockChats', label: 'Chats', type: 'checkbox', sub: true, when: dockOn },
     { key: 'dockCalls', label: 'Calls', type: 'checkbox', sub: true, when: dockOn },
     { key: 'dockStatus', label: 'Status', type: 'checkbox', sub: true, when: dockOn },
     { key: 'dockMedia', label: 'Media', type: 'checkbox', sub: true, when: dockOn },
     { key: 'dockProfile', label: 'Profile and settings', type: 'checkbox', sub: true, when: dockOn },
-    { key: 'navShortcuts', label: 'Alt+1..7 switch sections', type: 'checkbox' },
+    { key: 'navShortcuts', label: 'Section shortcuts', hint: 'Alt + 1 to 7', type: 'checkbox' },
     { tab: 'sidebar', group: 'Hide sections' },
     { key: 'hideStatus', label: 'Status', type: 'checkbox' },
     { key: 'hideChannels', label: 'Channels', type: 'checkbox' },
     { key: 'hideCommunities', label: 'Communities', type: 'checkbox' },
     { key: 'hideMetaAI', label: 'Meta AI', type: 'checkbox' },
     { key: 'hideDownloadBanner', label: 'Download app banner', type: 'checkbox' },
+
+    { tab: 'list', group: 'Chat list' },
+    { key: 'listWidth', label: 'Width', type: 'range', min: 0, max: 1200, step: 10, unit: 'px', zero: 'Default', when: (s) => !s.listAvatarsOnly },
+    { key: 'listAvatarsOnly', label: 'Avatars only', hint: 'Like Telegram. Dragging the list edge far left does the same', type: 'checkbox' },
+    { key: 'listUnreadBadge', label: 'Unread badge', type: 'select', options: UNREAD_BADGES, sub: true, when: (s) => s.listAvatarsOnly },
+    { key: 'listHidePreviews', label: 'Hide message previews', hint: 'Keeps the name, time and unread count, and lets the list get narrower', type: 'checkbox' },
+    { key: 'listAutoCompact', label: 'Adapt rows to narrow widths', hint: 'The time moves under the name when space runs out', type: 'checkbox', sub: true, when: (s) => s.listHidePreviews && !s.listAvatarsOnly },
+    { key: 'resizeGrips', label: 'Resize by dragging edges', hint: 'Chat list and info panel. Double-click an edge to reset', type: 'checkbox' },
     { tab: 'list', group: 'Filter chips' },
-    { key: 'filterMode', label: 'Style', type: 'select', options: FILTER_MODES },
+    { key: 'filterMode', label: 'Chip style', type: 'select', options: FILTER_MODES },
     { dynamic: 'chips', when: (s) => s.filterMode !== 'hidden' },
-    { key: 'filterShortcuts', label: 'Alt+PgUp/PgDn cycle filters', type: 'checkbox' },
+    { key: 'filterShortcuts', label: 'Cycle filters', hint: 'Alt + PgUp / PgDn', type: 'checkbox' },
     { tab: 'list', group: 'Archive' },
-    { key: 'archiveMode', label: 'Archive button', hint: 'Alt+A always opens it', type: 'select', options: ARCHIVE_MODES },
-    { key: 'archiveShortcut', label: 'Alt+A opens archived', type: 'checkbox' },
+    { key: 'archiveMode', label: 'Archived chats button', type: 'select', options: ARCHIVE_MODES },
+    { key: 'archiveShortcut', label: 'Open archived with Alt + A', type: 'checkbox' },
     { tab: 'list', group: 'Top bar' },
     { key: 'titleMenuButton', label: 'Settings button beside the title', hint: 'A + that opens this panel', type: 'checkbox' },
 
     { tab: 'viewer', group: 'Media viewer' },
     { key: 'viewerBackdrop', label: 'Backdrop', type: 'select', options: BACKDROPS },
     { key: 'viewerImmersive', label: 'Hide controls when idle', type: 'checkbox' },
-    { key: 'viewerTrimIcons', label: 'Hide react, pin, star, chat', type: 'checkbox' },
-    { key: 'viewerSmoothNav', label: 'Slide between photos, Home/End', type: 'checkbox' },
+    { key: 'viewerTrimIcons', label: 'Trim the toolbar', hint: 'Hides react, pin, star and go to chat', type: 'checkbox' },
+    { key: 'viewerSmoothNav', label: 'Slide between photos', hint: 'Home and End jump to the first and last', type: 'checkbox' },
     { key: 'viewerStrip', label: 'Thumbnail strip', type: 'select', options: STRIP_MODES },
     { tab: 'viewer', group: 'Video' },
     { key: 'videoAutoplay', label: 'Play when opened', type: 'checkbox' },
-    { key: 'videoLoopShort', label: 'Loop clips up to 30 s', type: 'checkbox' },
+    { key: 'videoLoopShort', label: 'Loop short clips', hint: 'Up to 30 seconds, like GIFs', type: 'checkbox' },
     { key: 'videoRemember', label: 'Remember volume and speed', type: 'checkbox' },
-    { key: 'videoKeys', label: 'Keyboard controls', hint: 'K play, J/L seek, M mute, F fullscreen, < > speed, 0-9 jump, ↑↓ volume', type: 'checkbox' },
-    { key: 'videoSpeedMenu', label: 'Speed button on videos', type: 'checkbox' },
+    { key: 'videoKeys', label: 'Keyboard controls', hint: 'K play, J and L seek, M mute, F fullscreen, < and > speed, 0 to 9 jump, \u2191 \u2193 volume', type: 'checkbox' },
+    { key: 'videoSpeedMenu', label: 'Speed button', type: 'checkbox' },
     { tab: 'viewer', group: 'Media gallery' },
-    { key: 'hubLayout', label: 'Layout', hint: 'Compact shows more media at once', type: 'select', options: HUB_LAYOUTS },
-    { key: 'hubTile', label: 'Thumbnail size', type: 'range', min: 80, max: 240, step: 10, unit: 'px', when: (s) => s.hubLayout !== 'default' },
-    { key: 'hubDatePill', label: 'Show the date while scrolling', type: 'checkbox' },
+    { key: 'hubLayout', label: 'Layout', hint: 'Compact fits more media on screen', type: 'select', options: HUB_LAYOUTS },
+    { key: 'hubTile', label: 'Thumbnail size', type: 'range', min: 80, max: 240, step: 10, unit: 'px', sub: true, when: (s) => s.hubLayout !== 'default' },
+    { key: 'hubDatePill', label: 'Floating date while scrolling', type: 'checkbox' },
     { key: 'hubTidyHeaders', label: 'Single-line date headers', type: 'checkbox' },
-    { key: 'hubCaptionsOnHover', label: 'Names and details on hover only', type: 'checkbox' },
+    { key: 'hubCaptionsOnHover', label: 'Captions on hover only', type: 'checkbox' },
 
     { tab: 'motion', group: 'Interface' },
-    { key: 'listReveal', label: 'Cascade search results and filter switches', type: 'checkbox' },
-    { key: 'mediaReveal', label: 'Sharpen photos in as they download', type: 'checkbox' },
-    { tab: 'motion', group: 'Motion' },
-    { key: 'popupPolish', label: 'Popup border, shadow, no wobble', type: 'checkbox' },
-    { key: 'holdLayoutAnimations', label: 'Single reflow on drawer open', type: 'checkbox' },
-    { key: 'smoothEnterMotions', label: 'Smoother enter curves', type: 'checkbox' },
+    { key: 'listReveal', label: 'Cascade list changes', hint: 'Search results and filter switches', type: 'checkbox' },
+    { key: 'mediaReveal', label: 'Sharpen photos as they load', type: 'checkbox' },
+    { tab: 'motion', group: 'Performance' },
+    { key: 'popupPolish', label: 'Polished popups', hint: 'Border, real shadow and no wobble', type: 'checkbox' },
+    { key: 'holdLayoutAnimations', label: 'Faster drawer opening', hint: 'One layout pass instead of nine', type: 'checkbox' },
+    { key: 'smoothEnterMotions', label: 'Smoother enter animations', type: 'checkbox' },
     { dynamic: 'stats' },
   ];
 
@@ -1980,16 +2004,21 @@ nav button:hover { color: var(--fg); }
 nav button[aria-selected="true"] { color: var(--fg); box-shadow: inset 0 -2px var(--accent); }
 .panel.searching nav { opacity: .35; pointer-events: none; }
 .body { flex: 1; overflow: auto; padding: 14px 14px 6px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.group { background: var(--card); border-radius: 12px; padding: 2px 14px; margin-bottom: 12px; }
-.group h2 { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--accent); margin: 12px 0 2px; }
-.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 44px; padding: 6px 0;
+.group { background: var(--card); border-radius: 12px; padding: 4px 16px 6px; margin-bottom: 14px; }
+.group h2 { font-size: 12px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--accent); margin: 14px 0 4px; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; min-height: 48px; padding: 10px 0;
   border-top: 1px solid var(--line); }
-.row.range { grid-template-columns: minmax(0, 1fr) 128px 46px; }
+/* sliders get their own line under the label, so labels and hints never squeeze into a narrow column */
+.row.range { grid-template-areas: "label val" "input input"; row-gap: 8px; }
+.row.range > label { grid-area: label; }
+.row.range > input { grid-area: input; }
+.row.range > .val { grid-area: val; align-self: start; padding-top: 1px; }
 .group h2 + .row, .chips > .row:first-child { border-top: 0; }
-.row.sub { min-height: 34px; padding: 2px 0 2px 16px; border-top: 0; color: var(--dim); }
+.row.sub { min-height: 40px; margin-left: 2px; padding: 6px 0 6px 14px; border-top: 0; border-left: 2px solid var(--line); color: var(--dim); }
+.row.sub + .row:not(.sub) { margin-top: 4px; }
 .row[hidden], .group[hidden], [data-tab][hidden] { display: none; }
-.row label { min-width: 0; overflow-wrap: anywhere; }
-.hint { display: block; margin-top: 2px; font-size: 12px; color: var(--dim); }
+.row label { min-width: 0; overflow-wrap: break-word; line-height: 1.3; }
+.hint { display: block; margin-top: 4px; font-size: 12.5px; line-height: 1.4; color: var(--dim); }
 input[type="color"] { width: 36px; height: 24px; border: 0; border-radius: 7px; padding: 0; background: none; cursor: pointer; }
 input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 1px solid var(--line); border-radius: 7px; }
@@ -2013,7 +2042,7 @@ select { appearance: none; max-width: 196px; height: 32px; padding: 0 30px 0 10p
   color: inherit; font: inherit; text-overflow: ellipsis; cursor: pointer; outline: none; }
 select:focus { border-color: var(--accent); }
 option { background: #1d1f1f; color: #e6e9eb; }
-.val { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+.val { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12.5px; white-space: nowrap; }
 input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .empty { color: var(--dim); text-align: center; padding: 32px 0; }
 .stats { color: var(--dim); font-size: 12px; padding: 10px 0; }
@@ -2052,7 +2081,7 @@ footer button:hover { background: var(--hover); }
       return box;
     }
     const row = document.createElement('div');
-    row.className = f.sub ? 'row sub' : f.type === 'range' ? 'row range' : 'row';
+    row.className = ['row', f.type === 'range' && 'range', f.sub && 'sub'].filter(Boolean).join(' ');
     const label = document.createElement('label');
     label.htmlFor = `f-${f.key}`;
     label.textContent = f.label;
@@ -2067,11 +2096,14 @@ footer button:hover { background: var(--hover); }
       const val = document.createElement('span');
       val.className = 'val';
       val.dataset.for = f.key;
-      val.textContent = `${settings[f.key]}${f.unit}`;
+      val.textContent = fmtValue(f, settings[f.key]);
       row.append(val);
     }
     return row;
   }
+
+  // a slider's readout; `zero` names what 0 means (WhatsApp's default, off, full width)
+  const fmtValue = (f, v) => (f.zero && Number(v) === 0 ? f.zero : `${v}${f.unit}`);
 
   // the filled part of a slider track, which Chrome does not draw on its own for styled ranges
   const paintRange = (r) => r.style.setProperty('--fill', `${((r.value - r.min) / (r.max - r.min)) * 100}%`);
@@ -2096,7 +2128,7 @@ footer button:hover { background: var(--hover); }
 <input class="search" type="search" placeholder="Search settings" aria-label="Search settings"></div>
 <nav role="tablist">${TABS.map(([id, name]) => `<button role="tab" data-tab-btn="${id}">${name}</button>`).join('')}</nav>
 <div class="body"></div>
-<footer><span>Alt+Shift+W toggles this panel</span><button class="reset">Reset all</button></footer>`;
+<footer><span>Alt + Shift + W opens and closes this panel</span><button class="reset">Reset all</button></footer>`;
 
     // tabs > groups > rows; rows keep a reference to their field for filtering
     const body = panel.querySelector('.body');
@@ -2181,7 +2213,7 @@ footer button:hover { background: var(--hover); }
         [key]: f.type === 'checkbox' ? el.checked : f.type === 'range' ? Number(el.value) : el.value,
       };
       if (f.type === 'range') {
-        root.querySelector(`[data-for="${key}"]`).textContent = `${settings[key]}${f.unit}`;
+        root.querySelector(`[data-for="${key}"]`).textContent = fmtValue(f, settings[key]);
         paintRange(el);
       }
       refresh();
@@ -2509,10 +2541,10 @@ button.unread .dot { display: block; }
 
     // the size rules only exist once the setting is non-zero, so seed it with the current size
     if (kind !== 'infoH' && !settings[g.key]) {
-      settings = { ...settings, [g.key]: Math.round(kind === 'list' ? Math.max(start, PANEL_LIMITS.list) : start) };
+      settings = { ...settings, [g.key]: Math.round(kind === 'list' ? Math.max(start, listMin(settings)) : start) };
       applyStyles();
     }
-    // the list snaps to avatars only below AVATAR_LIST.snap, and back out above it, like Telegram
+    // the list snaps to avatars only below avatarSnap(), and back out above it, like Telegram
     let avatars = kind === 'list' && settings.listAvatarsOnly;
     root.style.setProperty(g.prop, `${Math.round(start)}px`);
     root.style.setProperty('--wr-resize-cursor', g.axis === 'x' ? 'col-resize' : 'row-resize');
@@ -2523,9 +2555,9 @@ button.unread .dot { display: block; }
     const move = (ev) => {
       size = clamp(start + ((g.axis === 'x' ? ev.clientX : ev.clientY) - origin) * factor, lo, hi);
       if (kind === 'list') {
-        avatars = size < AVATAR_LIST.snap;
+        avatars = size < avatarSnap(settings);
         root.toggleAttribute('data-wr-avatars', avatars);
-        size = avatars ? size : Math.max(size, PANEL_LIMITS.list);
+        size = avatars ? size : Math.max(size, listMin(settings));
       }
       root.style.setProperty(g.prop, `${Math.round(size)}px`);
     };
@@ -2560,7 +2592,7 @@ button.unread .dot { display: block; }
     panelRoot.refresh();
     const f = FIELDS.find((x) => x.key === key);
     const val = panelRoot.querySelector(`[data-for="${key}"]`);
-    if (val) val.textContent = `${value}${f.unit}`;
+    if (val) val.textContent = fmtValue(f, value);
     if (input.type === 'range') paintRange(input);
   }
 

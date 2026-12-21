@@ -139,3 +139,22 @@ test('the + beside the title toggles the Refined settings panel', async () => {
   assert.equal(btn.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(errors, []);
 });
+
+test('hidden previews let the list get narrower and adapt rows to its width', () => {
+  const { w } = boot({ listWidth: 200, listHidePreviews: true });
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.match(css, /var\(--wr-list-w, 200px\) !important; min-width: 180px/, 'narrower minimum without previews');
+  assert.match(css, /#pane-side \{ container: wr-list \/ inline-size; \}/, 'list is a size container');
+  assert.match(css, /@container wr-list \(max-width: 320px\)/, 'rows adapt when narrow');
+  const off = boot({ listWidth: 200, listHidePreviews: true, listAutoCompact: false }).w.document.getElementById('wa-refined').textContent;
+  assert.doesNotMatch(off, /@container wr-list/, 'adapting can be turned off');
+});
+
+test('sliders name what 0 means instead of showing 0px', () => {
+  const { w, commands } = boot();
+  w.document.documentElement.append(w.document.createElement('body'));
+  commands[0].fn();
+  const root = w.document.getElementById('wa-refined-panel').shadowRoot;
+  assert.equal(root.querySelector('[data-for="listWidth"]').textContent, 'Default');
+  assert.equal(root.querySelector('[data-for="maxContentWidth"]').textContent, '960px');
+});

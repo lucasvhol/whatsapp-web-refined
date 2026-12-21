@@ -88,9 +88,9 @@ Open **Settings → WhatsApp Refined** inside WhatsApp, or press `Alt` + `Shift`
 | Tab | Contains |
 |---|---|
 | **Theme** | Colors, wallpaper doodles, interface font, message text size |
-| **Chat** | Bubbles, layout, avatars, widths, panel sizes, avatars-only list, hidden previews, the info popup, message motion, voice notes, shortcuts |
+| **Chat** | Bubbles, conversation layout and widths, contact and group info (side panel or popup, size), message motion, voice notes, shortcuts |
 | **Sidebar** | Left bar mode, dock items, section shortcuts, hidden sections |
-| **List** | Filter chip style and hidden chips, archive placement, the settings button beside the title |
+| **List** | Chat list width, avatars only, hidden previews and narrow-row layout, resize grips, filter chips, archive placement, the settings button beside the title |
 | **Viewer** | Media viewer, video, media gallery |
 | **Motion** | Interface animations, popup polish, reflow and easing controls |
 
