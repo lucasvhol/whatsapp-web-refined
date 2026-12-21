@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.14.0 - 2026-12-21
+
+### Added
+
+- A **+** button right after the WhatsApp title opens WhatsApp's main menu (new group, starred messages, select chats, and so on) right under it. Turn it off in **List → Top bar**.
+
+### Fixed
+
+- The loading screen showed dark boxes around the WhatsApp logo with a custom background. The theme now also sets the `-RGB` versions of WhatsApp's color tokens, which the logo shimmer and other translucent layers read.
+
 ## 0.13.0 - 2026-12-21
 
 ### Added

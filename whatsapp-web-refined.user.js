@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.13.0
+// @version      0.14.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -132,6 +132,7 @@
     hubTidyHeaders: true,         // single-line date headers
     archiveMode: 'title',         // default | compact | title | side | filters | hidden
     archiveShortcut: true,        // Alt+A
+    titleMenuButton: true,        // + beside the WhatsApp title, opens the ⋮ menu there
     hideStatus: false,
     hideChannels: true,
     hideCommunities: true,
@@ -318,7 +319,13 @@
       'green-800': accentDeem,
     };
 
-    const wds = Object.entries(t).map(([k, v]) => `--WDS-${k}: ${v} !important;`);
+    // WA also reads an "-RGB" twin of most tokens as rgba(var(--WDS-x-RGB), a), e.g. the
+    // loading screen's logo shimmer. Without it those layers keep WA's own #161717 and
+    // show up as boxes on any other background.
+    const wds = Object.entries(t).flatMap(([k, v]) => [
+      `--WDS-${k}: ${v} !important;`,
+      ...(/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v) ? [`--WDS-${k}-RGB: ${hexToRgb(v).join(', ')} !important;`] : []),
+    ]);
     const legacy = [
       `--input-border-active: ${s.accent} !important;`,
       `--button-alternative: ${s.accent} !important;`,
@@ -444,6 +451,22 @@ ${mode === 'filters' ? '[data-testid="chat_list_filters_row"] { padding-inline-e
 }
 #wr-archive[hidden], html:has(${coveredBy.join(', ')}) #wr-archive { display: none !important; }`;
     return '';
+  }
+
+  // Quick menu: our + button sits right after the title (the wordmark, or the plain title text
+  // where WA shows no wordmark) and opens WA's own ⋮ menu. Hidden wherever the title is covered.
+  const TITLE_HDR = 'header[data-testid="chatlist-header"]:not(:has([data-testid="navbar-primary-section"]))';
+  function quickMenuCss(s) {
+    if (!s.titleMenuButton) return '#wr-quickmenu { display: none !important; }';
+    // both get the name; the wordmark comes later in tree order, so it wins when present
+    return `
+${TITLE_HDR} [data-testid="drawer-title-body"] h2,
+${TITLE_HDR} [data-testid="wa-wordmark"] svg { anchor-name: --wr-title; }
+#wr-quickmenu {
+  position: fixed; position-anchor: --wr-title; z-index: 400;
+  top: calc(anchor(center) - 16px); left: calc(anchor(right) + 6px);
+}
+#wr-quickmenu[hidden], html:has([role="dialog"], [data-wr-viewer], [data-testid="drawer-left"] header) #wr-quickmenu { display: none !important; }`;
   }
 
   // Media gallery ("Mídias"). WhatsApp always lays it out in 5 columns and computes row heights from the
@@ -740,7 +763,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 }`);
     }
 
-    css.push(archiveCss(s), viewerCss(s), panelsCss(s));
+    css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s));
     // double-click reply opens the message menu for a moment; keep it invisible
     css.push('html[data-wr-quiet] :is([role="menu"], [role="application"]:has([role="menu"])) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
@@ -763,6 +786,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     styleEl.textContent = buildCss(settings);
     if (!styleEl.isConnected) document.documentElement.append(styleEl);
     if (typeof syncArchive === 'function') queueMicrotask(syncArchive);
+    if (typeof syncQuickMenu === 'function') queueMicrotask(syncQuickMenu);
     if (typeof syncDock === 'function') queueMicrotask(syncDock);
     if (typeof syncGrips === 'function') queueMicrotask(syncGrips);
     if (typeof syncConversationAvatars === 'function') queueMicrotask(syncConversationAvatars);
@@ -1675,6 +1699,102 @@ svg { width: 20px; height: 20px; fill: currentColor; }
   setInterval(syncArchive, 1500);
   document.addEventListener('click', () => setTimeout(syncArchive, 400), true);
 
+  /* ───────────────────────── quick menu ───────────────────────── */
+
+  const PLUS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>';
+  let quickHost = null;
+
+  // the ⋮ button: in the title's sibling block, not the new chat (+) button next to it
+  const nativeMenuButton = () =>
+    document.querySelector(
+      `${TITLE_HDR} [data-testid="drawer-title-body"] ~ * button:not([data-testid="new-chat-prefetch-wrapper"] button)`,
+    );
+
+  // WA places the menu from its trigger's getBoundingClientRect, and keeps re-applying that
+  // position, so moving the popover afterwards does not stick. For the few frames it takes
+  // to open, the ⋮ button reports our button's rect instead (matched by attribute, which
+  // also works when the script runs in an isolated world).
+  async function openQuickMenu(anchor) {
+    const btn = nativeMenuButton();
+    if (!btn) return;
+    const r = anchor.getBoundingClientRect();
+    let restore = () => {};
+    try {
+      const proto = pageWin.Element.prototype;
+      const own = proto.getBoundingClientRect;
+      const Rect = pageWin.DOMRect;
+      proto.getBoundingClientRect = function () {
+        return this.hasAttribute?.('data-wr-menu-proxy') ? new Rect(r.x, r.y, r.width, r.height) : own.call(this);
+      };
+      btn.setAttribute('data-wr-menu-proxy', '');
+      restore = () => {
+        proto.getBoundingClientRect = own;
+        btn.removeAttribute('data-wr-menu-proxy');
+      };
+    } catch {
+      /* page realm not reachable: the menu opens under ⋮ */
+    }
+    try {
+      btn.click();
+      for (let f = 0; f < 30 && !document.querySelector('[role="menu"]'); f++) await nextFrame();
+      await nextFrame();
+      await nextFrame();
+    } finally {
+      restore();
+    }
+  }
+  const nextFrame = () => new Promise((res) => requestAnimationFrame(res));
+
+  function ensureQuickHost() {
+    if (quickHost) return quickHost;
+    quickHost = document.createElement('div');
+    quickHost.id = 'wr-quickmenu';
+    quickHost.hidden = true;
+    const root = quickHost.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>
+button { all: unset; cursor: pointer; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
+  color: var(--WDS-content-deemphasized, rgba(230,233,235,.6)); transition: background .15s, color .15s; }
+button:hover, button:focus-visible, button[aria-expanded="true"] {
+  background: var(--WDS-surface-highlight, rgba(255,255,255,.06)); color: var(--WDS-content-default, #e6e9eb); }
+svg { width: 20px; height: 20px; fill: currentColor; transition: transform .2s cubic-bezier(0.16, 1, 0.3, 1); }
+button[aria-expanded="true"] svg { transform: rotate(45deg); }
+</style><button type="button" aria-haspopup="menu" aria-expanded="false">${PLUS_SVG}</button>`;
+    const btn = root.querySelector('button');
+    // WA closes its open menu on any outside click, this one included, so a click while the
+    // menu is open only has to not reopen it
+    let wasOpen = false;
+    btn.addEventListener('pointerdown', () => (wasOpen = !!document.querySelector('[role="menu"]')));
+    btn.addEventListener('click', (e) => {
+      if (e.detail === 0) wasOpen = !!document.querySelector('[role="menu"]'); // keyboard
+      if (wasOpen) return;
+      btn.ariaExpanded = 'true';
+      openQuickMenu(btn);
+    });
+    return quickHost;
+  }
+
+  function syncQuickMenu() {
+    if (!settings.titleMenuButton) {
+      if (quickHost) quickHost.hidden = true;
+      return;
+    }
+    // after <body> in tree order, like the archive icon, or the anchor is ignored
+    if (!document.body) return;
+    const host = ensureQuickHost();
+    if (host.parentNode !== document.body) document.body.append(host);
+    const native = nativeMenuButton();
+    host.hidden = !native;
+    if (!native) return;
+    const btn = host.shadowRoot.querySelector('button');
+    const label = native.getAttribute('aria-label') || 'Menu';
+    if (btn.title !== label) btn.title = btn.ariaLabel = label;
+    if (btn.ariaExpanded === 'true' && !document.querySelector('[role="menu"]')) btn.ariaExpanded = 'false';
+  }
+  setInterval(syncQuickMenu, 1500);
+  // the menu closes on a click or Escape; refresh the open state right after
+  document.addEventListener('click', () => setTimeout(syncQuickMenu, 250), true);
+  document.addEventListener('keydown', (e) => e.key === 'Escape' && setTimeout(syncQuickMenu, 250), true);
+
   document.addEventListener(
     'transitionrun',
     (e) => {
@@ -1776,6 +1896,8 @@ svg { width: 20px; height: 20px; fill: currentColor; }
     { tab: 'list', group: 'Archive' },
     { key: 'archiveMode', label: 'Archive button', hint: 'Alt+A always opens it', type: 'select', options: ARCHIVE_MODES },
     { key: 'archiveShortcut', label: 'Alt+A opens archived', type: 'checkbox' },
+    { tab: 'list', group: 'Top bar' },
+    { key: 'titleMenuButton', label: 'Menu button beside the title', hint: 'A + that opens the ⋮ menu', type: 'checkbox' },
 
     { tab: 'viewer', group: 'Media viewer' },
     { key: 'viewerBackdrop', label: 'Backdrop', type: 'select', options: BACKDROPS },
