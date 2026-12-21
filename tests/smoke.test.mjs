@@ -73,7 +73,7 @@ test('panel sizes and the centered info popup are applied from settings', () => 
   const { w, errors } = boot({ listWidth: 420, infoLayout: 'center', infoWidth: 700, infoHeight: 80 });
   assert.deepEqual(errors, []);
   const css = w.document.getElementById('wa-refined').textContent;
-  assert.match(css, /div:has\(> #side\) \{ flex: 0 1 var\(--wr-list-w, 420px\)/, 'chat list width is applied');
+  assert.match(css, /:is\(div:has\(> #side\), \[data-testid="drawer-left"\]\) \{ flex: 0 1 var\(--wr-list-w, 420px\)/, 'chat list and left drawer widths are applied');
   assert.match(css, /width: min\(var\(--wr-info-w, 700px\)/, 'popup width is applied');
   assert.match(css, /height: min\(var\(--wr-info-h, 80vh\)/, 'popup height is applied');
   assert.match(css, /#wr-grip-info-h \{ position-anchor/, 'height grip is styled in popup mode');
@@ -90,7 +90,7 @@ test('avatars-only chat list and hidden previews are applied from settings', () 
   const { w, errors } = boot({ listAvatarsOnly: true, listUnreadBadge: 'dot', listHidePreviews: true });
   assert.deepEqual(errors, []);
   const css = w.document.getElementById('wa-refined').textContent;
-  assert.match(css, /html\[data-wr-avatars\]:not\(:has\(\[data-testid="drawer-left"\] header\)\) div:has\(> #side\) \{ flex: 0 0 84px/, 'list narrows to avatars');
+  assert.match(css, /html\[data-wr-avatars\]:not\(:has\(\[data-testid="drawer-left"\] header\)\) :is\(div:has\(> #side\), \[data-testid="drawer-left"\]\) \{ flex: 0 0 84px/, 'list narrows to avatars');
   assert.match(css, /\[data-testid="icon-unread-count"\] \{ font-size: 0 !important; width: 12px/, 'unread count shows as a dot');
   assert.match(css, /\[data-testid="cell-frame-secondary"\] > :not\(\[role="gridcell"\]\) \{ display: none/, 'previews are hidden');
 });
@@ -109,4 +109,12 @@ test('quick menu button is anchored to the title and can be turned off', () => {
   const off = boot({ titleMenuButton: false }).w.document.getElementById('wa-refined').textContent;
   assert.match(off, /#wr-quickmenu \{ display: none !important; \}/);
   assert.doesNotMatch(off, /--wr-title/);
+});
+
+test('grip visibility rules are valid CSS (no nested :has)', () => {
+  const { w } = boot({ listWidth: 420 });
+  const css = w.document.getElementById('wa-refined').textContent;
+  for (const line of css.split('\n').filter((l) => l.includes('#wr-grip') && l.includes('display: none'))) {
+    assert.doesNotMatch(line, /:has\([^)]*:has\(/, `nested :has in: ${line}`);
+  }
 });

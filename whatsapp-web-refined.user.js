@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.15.0
+// @version      0.15.1
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -586,6 +586,10 @@ html[data-wr-idle] ${V} { cursor: none; }`);
   // absolutely positioned layers that fill it, so changing its box resizes or moves the panel.
   // Sizes read --wr-*-w/h first, which the drag grips set while dragging (see startGripDrag).
   const LIST_SEL = 'div:has(> #side)';
+  // WA keeps a second, overlay row for drawers: drawer-left (settings, archived, new chat) at the
+  // list's 30% and drawer-middle after it, whose 1px left border shows over the chat. Both follow
+  // the list's size so that line stays on the list edge.
+  const DRAWER_LEFT = '[data-testid="drawer-left"]';
   const INFO_OPEN = '[data-testid="drawer-right"]:has(> span > *)';
   const OVERLAYS = '[data-wr-viewer], [data-testid="media-viewer-modal"], [data-testid="media-hub-modal"], [role="dialog"]';
 
@@ -594,7 +598,8 @@ html[data-wr-idle] ${V} { cursor: none; }`);
     const css = [`${LIST_SEL} { anchor-name: --wr-list; }\n${INFO_OPEN} { anchor-name: --wr-info; }`];
     const center = s.infoLayout === 'center';
     if (s.listWidth > 0) {
-      css.push(`${LIST_SEL} { flex: 0 1 var(--wr-list-w, ${s.listWidth}px) !important; min-width: ${L.list}px !important; max-width: none !important; }`);
+      css.push(`:is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 1 var(--wr-list-w, ${s.listWidth}px) !important; min-width: ${L.list}px !important; max-width: none !important; }
+${DRAWER_LEFT} + [data-testid="drawer-middle"] { min-width: ${L.main}px !important; }`);
     }
     if (s.listWidth > 0 || (!center && s.infoWidth > 0)) {
       css.push(`${LIST_SEL} + div { min-width: ${L.main}px !important; }`);
@@ -624,7 +629,8 @@ ${INFO_OPEN} {
 #wr-grip-info { position-anchor: --wr-info; top: anchor(top); bottom: anchor(bottom); left: calc(anchor(${center ? 'right' : 'left'}) - 3px); width: 6px; cursor: col-resize; }
 #wr-grip-info-h { position-anchor: --wr-info; left: anchor(left); right: anchor(right); top: calc(anchor(bottom) - 3px); height: 6px; cursor: row-resize; }
 ${center ? '' : '#wr-grip-info-h { display: none !important; }'}
-html:not(:has(#side)) #wr-grip-list, html:not(:has(${INFO_OPEN})) :is(#wr-grip-info, #wr-grip-info-h),
+html:not(:has(#side)) #wr-grip-list { display: none !important; }
+html:not(:has([data-testid="drawer-right"] > span > *)) :is(#wr-grip-info, #wr-grip-info-h) { display: none !important; }
 html:has(${OVERLAYS}) :is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { display: none !important; }
 html[data-wr-resizing] { cursor: var(--wr-resize-cursor) !important; user-select: none !important; }
 html[data-wr-resizing] #app { pointer-events: none; }`);
@@ -647,7 +653,7 @@ html[data-wr-resizing] #app { pointer-events: none; }`);
     const css = [];
     // a left drawer (settings, archived, new chat) opens over the list, so it gets its width back
     css.push(`
-${ON}:not(:has([data-testid="drawer-left"] header)) ${LIST_SEL} { flex: 0 0 ${AVATAR_LIST.width}px !important; min-width: 0 !important; max-width: none !important; }
+${ON}:not(:has(${DRAWER_LEFT} header)) :is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 0 ${AVATAR_LIST.width}px !important; min-width: 0 !important; max-width: none !important; }
 ${ON} #side > :not(#pane-side), ${ON} #pane-side > [data-testid="chatlist-panel-archived-button"], ${ON} :is(#wr-archive, #wr-quickmenu) { display: none !important; }
 ${ON} #pane-side { overflow-x: hidden !important; scrollbar-width: none; }
 ${ON} ${ROW} { anchor-scope: --wr-avatar; }
