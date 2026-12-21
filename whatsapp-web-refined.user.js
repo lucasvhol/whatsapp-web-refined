@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.13.0
+// @version      0.15.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -98,6 +98,9 @@
     chatAvatars: true,            // avatar beside the first bubble of each group, in onesided layout
     bubbleMaxWidth: 0,            // px cap on bubble width, 0 keeps WA's 65%
     listWidth: 0,                 // px, chat list column; 0 keeps WhatsApp's 30%
+    listAvatarsOnly: false,       // Telegram-style narrow list with avatars only
+    listUnreadBadge: 'count',     // count | dot | off, on the avatar while the list shows avatars only
+    listHidePreviews: false,      // drop the last message line: name, time and unread count only
     infoLayout: 'side',           // side | center: contact and group info beside the chat or as a centered popup
     infoWidth: 0,                 // px; 0 keeps WhatsApp's width beside the chat, 600px as a popup
     infoHeight: 85,               // % of the window, popup only
@@ -166,6 +169,9 @@
   const INFO_LAYOUTS = [['Beside the chat', 'side'], ['Centered popup', 'center']];
   // Panel size limits in px. The conversation keeps MAIN_MIN so it never collapses.
   const PANEL_LIMITS = { list: 260, info: 320, infoHeight: 300, main: 360, popupWidth: 600 };
+  // Avatars-only list: its width, and the width below which dragging the list edge snaps to it.
+  const AVATAR_LIST = { width: 84, snap: 200 };
+  const UNREAD_BADGES = [['Count', 'count'], ['Dot', 'dot'], ['Hidden', 'off']];
   const STRIP_MODES = [['Centered', 'centered'], ['Centered, small', 'compact'], ['Original', 'default'], ['Hidden', 'hidden']];
   const LOOP_MAX_S = 30;
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -605,6 +611,46 @@ html[data-wr-resizing] #app { pointer-events: none; }`);
     return css.join('\n');
   }
 
+  // Chat list rows: [role=row] > gridcell > div > cell-frame-container, which holds the avatar
+  // <div> and a content <div> with cell-frame-title (name and time) above cell-frame-secondary
+  // (last message, then a gridcell with pin, mute and data-testid="icon-unread-count").
+  // Rows are virtualized at a fixed 76px, so both modes restyle a row without changing its height.
+  // Avatars-only is keyed on html[data-wr-avatars] so the list grip can switch it while dragging.
+  function chatListCss(s) {
+    const ROW = '#pane-side [role="row"]';
+    const FRAME = `${ROW} [data-testid="cell-frame-container"]`;
+    const BADGE = '[data-testid="icon-unread-count"]';
+    const ON = 'html[data-wr-avatars]';
+    const css = [];
+    // a left drawer (settings, archived, new chat) opens over the list, so it gets its width back
+    css.push(`
+${ON}:not(:has([data-testid="drawer-left"] header)) ${LIST_SEL} { flex: 0 0 ${AVATAR_LIST.width}px !important; min-width: 0 !important; max-width: none !important; }
+${ON} #side > :not(#pane-side), ${ON} #pane-side > [data-testid="chatlist-panel-archived-button"], ${ON} #wr-archive { display: none !important; }
+${ON} #pane-side { overflow-x: hidden !important; scrollbar-width: none; }
+${ON} ${ROW} { anchor-scope: --wr-avatar; }
+${ON} ${FRAME} { justify-content: center !important; padding-inline: 0 !important; }
+${ON} ${FRAME} > div:first-child { anchor-name: --wr-avatar; }
+${ON} ${FRAME} > div:nth-child(2) { visibility: hidden !important; flex: 0 0 0 !important; width: 0 !important; min-width: 0 !important; padding: 0 !important; margin: 0 !important; overflow: visible !important; }`);
+    if (s.listUnreadBadge === 'off') {
+      css.push(`${ON} ${FRAME} ${BADGE} { display: none !important; }`);
+    } else {
+      // fixed + anchor-scope pins the badge to its own row's avatar, out of the hidden column
+      css.push(`${ON} ${FRAME} ${BADGE} { visibility: visible !important; position: fixed !important; position-anchor: --wr-avatar;
+  top: calc(anchor(top) + 6px); right: calc(anchor(right) + 2px); margin: 0 !important;
+  box-shadow: 0 0 0 2px var(--WDS-surface-default, #111b21); }`);
+      if (s.listUnreadBadge === 'dot') {
+        css.push(`${ON} ${FRAME} ${BADGE} { font-size: 0 !important; width: 12px !important; height: 12px !important; min-width: 0 !important; padding: 0 !important; border-radius: 50% !important; }`);
+      }
+    }
+    if (s.listHidePreviews) {
+      // keep the gridcell with the unread count and pin; the rest of the line is the preview
+      css.push(`
+${FRAME} [data-testid="cell-frame-secondary"] > :not([role="gridcell"]) { display: none !important; }
+${FRAME} [data-testid="cell-frame-secondary"] { justify-content: flex-end !important; }`);
+    }
+    return css.join('\n');
+  }
+
   // fall back to the top bar when the chosen anchor is hidden or moved by another option
   const effectiveArchiveMode = (s) => {
     if (s.archiveMode === 'filters' && s.filterMode === 'hidden') return 'title';
@@ -740,7 +786,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 }`);
     }
 
-    css.push(archiveCss(s), viewerCss(s), panelsCss(s));
+    css.push(archiveCss(s), viewerCss(s), panelsCss(s), chatListCss(s));
     // double-click reply opens the message menu for a moment; keep it invisible
     css.push('html[data-wr-quiet] :is([role="menu"], [role="application"]:has([role="menu"])) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
@@ -1748,7 +1794,10 @@ svg { width: 20px; height: 20px; fill: currentColor; }
     { key: 'compactMessages', label: 'Compact message spacing', type: 'checkbox' },
     { key: 'maxContentWidth', label: 'Max message width', hint: '0 is full width', type: 'range', min: 0, max: 1600, step: 40, unit: 'px' },
     { tab: 'chat', group: 'Panels' },
-    { key: 'listWidth', label: 'Chat list width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 1200, step: 10, unit: 'px' },
+    { key: 'listWidth', label: 'Chat list width', hint: '0 keeps WhatsApp default', type: 'range', min: 0, max: 1200, step: 10, unit: 'px', when: (s) => !s.listAvatarsOnly },
+    { key: 'listAvatarsOnly', label: 'Chat list shows avatars only', hint: 'Or drag the list edge all the way left', type: 'checkbox' },
+    { key: 'listUnreadBadge', label: 'Unread on avatars', type: 'select', options: UNREAD_BADGES, sub: true, when: (s) => s.listAvatarsOnly },
+    { key: 'listHidePreviews', label: 'Hide message previews', hint: 'Name, time and unread count only', type: 'checkbox' },
     { key: 'infoLayout', label: 'Contact and group info', type: 'select', options: INFO_LAYOUTS },
     { key: 'infoWidth', label: 'Info width', hint: '0 keeps the default', type: 'range', min: 0, max: 1400, step: 10, unit: 'px' },
     { key: 'infoHeight', label: 'Info height', type: 'range', min: 40, max: 100, step: 1, unit: '%', when: (s) => s.infoLayout === 'center' },
@@ -2354,7 +2403,7 @@ button.unread .dot { display: block; }
     const center = settings.infoLayout === 'center';
     if (kind === 'list') {
       const sideInfo = !center && info ? info.width : 0;
-      return [L.list, vw - (list?.left ?? 0) - L.main - sideInfo];
+      return [AVATAR_LIST.width, vw - (list?.left ?? 0) - L.main - sideInfo];
     }
     if (kind === 'info') return center ? [L.info, vw - 32] : [L.info, vw - (list?.right ?? 0) - L.main];
     return [L.infoHeight, window.innerHeight - 32];
@@ -2379,9 +2428,11 @@ button.unread .dot { display: block; }
 
     // the size rules only exist once the setting is non-zero, so seed it with the current size
     if (kind !== 'infoH' && !settings[g.key]) {
-      settings = { ...settings, [g.key]: Math.round(start) };
+      settings = { ...settings, [g.key]: Math.round(kind === 'list' ? Math.max(start, PANEL_LIMITS.list) : start) };
       applyStyles();
     }
+    // the list snaps to avatars only below AVATAR_LIST.snap, and back out above it, like Telegram
+    let avatars = kind === 'list' && settings.listAvatarsOnly;
     root.style.setProperty(g.prop, `${Math.round(start)}px`);
     root.style.setProperty('--wr-resize-cursor', g.axis === 'x' ? 'col-resize' : 'row-resize');
     root.setAttribute('data-wr-resizing', '');
@@ -2390,6 +2441,11 @@ button.unread .dot { display: block; }
 
     const move = (ev) => {
       size = clamp(start + ((g.axis === 'x' ? ev.clientX : ev.clientY) - origin) * factor, lo, hi);
+      if (kind === 'list') {
+        avatars = size < AVATAR_LIST.snap;
+        root.toggleAttribute('data-wr-avatars', avatars);
+        size = avatars ? size : Math.max(size, PANEL_LIMITS.list);
+      }
       root.style.setProperty(g.prop, `${Math.round(size)}px`);
     };
     const end = () => {
@@ -2399,7 +2455,11 @@ button.unread .dot { display: block; }
       host.removeAttribute('data-drag');
       root.removeAttribute('data-wr-resizing');
       const value = kind === 'infoH' ? clamp(Math.round((size / window.innerHeight) * 100), 40, 100) : Math.round(size / 10) * 10;
-      setPanelSetting(g.key, value);
+      if (kind === 'list' && avatars) setPanelSetting('listAvatarsOnly', true);
+      else {
+        if (kind === 'list' && settings.listAvatarsOnly) setPanelSetting('listAvatarsOnly', false);
+        setPanelSetting(g.key, value);
+      }
       root.style.removeProperty(g.prop);
     };
     host.addEventListener('pointermove', move);
@@ -2414,7 +2474,9 @@ button.unread .dot { display: block; }
     applyStyles();
     const input = panelRoot?.querySelector(`#f-${key}`);
     if (!input) return;
-    input.value = value;
+    if (input.type === 'checkbox') input.checked = !!value;
+    else input.value = value;
+    panelRoot.refresh();
     const f = FIELDS.find((x) => x.key === key);
     const val = panelRoot.querySelector(`[data-for="${key}"]`);
     if (val) val.textContent = `${value}${f.unit}`;
@@ -2433,13 +2495,19 @@ button.unread .dot { display: block; }
 </style><div class="bar"></div>`;
     host.title = 'Drag to resize, double-click to reset';
     host.addEventListener('pointerdown', (e) => startGripDrag(kind, e));
-    host.addEventListener('dblclick', () => setPanelSetting(GRIPS[kind].key, DEFAULTS[GRIPS[kind].key]));
+    host.addEventListener('dblclick', () => {
+      if (kind === 'list' && settings.listAvatarsOnly) setPanelSetting('listAvatarsOnly', false);
+      setPanelSetting(GRIPS[kind].key, DEFAULTS[GRIPS[kind].key]);
+    });
     gripHosts[kind] = host;
     return host;
   }
 
   // Like the archive icon, the grips must come after <body> in tree order for anchoring to work.
   function syncGrips() {
+    const root = document.documentElement;
+    // while the list edge is dragged, the grip owns this attribute
+    if (!root.hasAttribute('data-wr-resizing')) root.toggleAttribute('data-wr-avatars', !!settings.listAvatarsOnly);
     if (!settings.resizeGrips || !document.body) return;
     for (const kind of Object.keys(GRIPS)) {
       const host = ensureGrip(kind);

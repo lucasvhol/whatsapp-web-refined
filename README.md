@@ -42,7 +42,7 @@ Tampermonkey checks this repository for updates on its own.
 |---|---|---|
 | 🎨 | **Theme** | Refined dark palette with your own background, text, accent and bubble colors. Fainter or no wallpaper doodles. Any installed font, with a custom font field. |
 | 💬 | **Bubbles** | Corner radius, tighter corner on a group's first bubble, borders, shadows, filled, tinted or outlined sent messages, larger text, extra padding, time on hover only, max bubble width. |
-| ↔️ | **Panels** | Resize the chat list and the contact or group info panel by dragging their edges, or with sliders. Show contact and group info as a centered popup instead of a side panel. |
+| ↔️ | **Panels** | Resize the chat list and the contact or group info panel by dragging their edges, or with sliders. Drag the list all the way left for a Telegram-style column of avatars, with unread counts or dots. Show contact and group info as a centered popup instead of a side panel. |
 | 🪄 | **Telegram layout** | Optional one-sided chat with every message on the left and avatars beside each group. Double-click a message to reply. |
 | 🧭 | **Left bar** | Visible, auto hide at the screen edge, or hidden with a small dock for the sections you pick. Hide Status, Channels, Communities and Meta AI individually. |
 | 🏷️ | **Chat list** | Filter chips as pills, compact pills, tabs or hidden, with individual chips hidden. Archive as a row, a compact row, or a small icon in the top bar, left bar or filter bar. |
@@ -88,7 +88,7 @@ Open **Settings → WhatsApp Refined** inside WhatsApp, or press `Alt` + `Shift`
 | Tab | Contains |
 |---|---|
 | **Theme** | Colors, wallpaper doodles, interface font, message text size |
-| **Chat** | Bubbles, layout, avatars, widths, panel sizes and the info popup, message motion, voice notes, shortcuts |
+| **Chat** | Bubbles, layout, avatars, widths, panel sizes, avatars-only list, hidden previews, the info popup, message motion, voice notes, shortcuts |
 | **Sidebar** | Left bar mode, dock items, section shortcuts, hidden sections |
 | **List** | Filter chip style and hidden chips, archive placement |
 | **Viewer** | Media viewer, video, media gallery |
@@ -112,6 +112,7 @@ Settings live in Tampermonkey's storage, so they survive logging out of WhatsApp
 - **Media gallery.** WhatsApp always shows 5 columns. The compact layout makes the gallery narrower so tiles get smaller and more fit on screen, instead of adding columns.
 - **Date headers in the gallery.** WhatsApp reserves a fixed height for them, so they can be restyled but not made shorter.
 - **Double-click to reply.** It opens the message menu out of sight and picks **Reply**. Double-clicking to select a word inside a message no longer selects it while this is on.
+- **Chat list rows.** WhatsApp gives every row a fixed height in JavaScript, so hiding previews or showing avatars only restyles rows without making them shorter.
 - **Panel sizes.** The conversation always keeps at least 360 px, so a wide chat list or info panel shrinks back on a narrow window. Double-click a panel edge to return to WhatsApp's size.
 - **Alt + ↑ / ↓.** It follows the chat list as rendered, so it moves within the current filter or search results.
 - **Language.** Labels in the settings page are in English. WhatsApp itself stays in your language.
