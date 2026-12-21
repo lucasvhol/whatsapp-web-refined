@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.15.1 - 2026-12-21
+
+### Fixed
+
+- A faint vertical line ran down the conversation when the chat list was resized or showed avatars only. It was the edge of WhatsApp's hidden drawer row, which stayed at the default 30%. That row now follows the list width, and settings, archived and new chat open at the list's width too.
+- The info panel resize grips stayed in the page while the panel was closed, because one of their CSS rules was invalid.
+
 ## 0.15.0 - 2026-12-21
 
 ### Added
