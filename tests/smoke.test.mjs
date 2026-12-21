@@ -68,3 +68,20 @@ test('stored settings are migrated and applied', () => {
   const css = w.document.getElementById('wa-refined').textContent;
   assert.match(css, /align-items: flex-end/, 'side gallery layout is applied');
 });
+
+test('panel sizes and the centered info popup are applied from settings', () => {
+  const { w, errors } = boot({ listWidth: 420, infoLayout: 'center', infoWidth: 700, infoHeight: 80 });
+  assert.deepEqual(errors, []);
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.match(css, /div:has\(> #side\) \{ flex: 0 1 var\(--wr-list-w, 420px\)/, 'chat list width is applied');
+  assert.match(css, /width: min\(var\(--wr-info-w, 700px\)/, 'popup width is applied');
+  assert.match(css, /height: min\(var\(--wr-info-h, 80vh\)/, 'popup height is applied');
+  assert.match(css, /#wr-grip-info-h \{ position-anchor/, 'height grip is styled in popup mode');
+});
+
+test('default panel settings leave WhatsApp sizes alone', () => {
+  const { w } = boot();
+  const css = w.document.getElementById('wa-refined').textContent;
+  assert.doesNotMatch(css, /--wr-list-w/, 'no chat list width rule');
+  assert.doesNotMatch(css, /--wr-info-w/, 'no info width rule');
+});
