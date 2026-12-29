@@ -11,8 +11,9 @@
   },
   "type": "module",
   "scripts": {
-    "check": "node --check whatsapp-web-refined.user.js",
-    "test": "npm run check && node --test tests/*.test.mjs"
+    "build": "python3 scripts/build.py",
+    "check": "node --check dist/whatsapp-web-refined.user.js",
+    "test": "npm run check && node --test tests/*.test.js"
   },
   "devDependencies": {
     "jsdom": "^24.1.3"

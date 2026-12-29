@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/lucasvhol/whatsapp-web-refined/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasvhol/whatsapp-web-refined/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/lucasvhol/whatsapp-web-refined?color=14b8a6)](LICENSE)
-[![Userscript](https://img.shields.io/badge/Tampermonkey-install-21c063)](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js)
+[![Userscript](https://img.shields.io/badge/Tampermonkey-install-21c063)](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/dist/whatsapp-web-refined.user.js)
 [![Last commit](https://img.shields.io/github/last-commit/lucasvhol/whatsapp-web-refined?color=0b7a64)](https://github.com/lucasvhol/whatsapp-web-refined/commits/main)
 
 [Install](#quick-install) · [What changes](#what-changes) · [Shortcuts](#keyboard-shortcuts) · [Settings](#settings) · [Known limitations](#known-limitations) · [Troubleshooting](#troubleshooting) · [Development](#development)
@@ -27,7 +27,7 @@ Every change is a switch in a settings page that opens inside WhatsApp, next to 
 2. On Chrome or Edge, turn on **Allow user scripts** for Tampermonkey in `chrome://extensions` → **Details**.
 3. Open the script and press **Install**:
 
-   **[Install WhatsApp Web Refined](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/whatsapp-web-refined.user.js)**
+   **[Install WhatsApp Web Refined](https://raw.githubusercontent.com/lucasvhol/whatsapp-web-refined/main/dist/whatsapp-web-refined.user.js)**
 
 4. Reload [web.whatsapp.com](https://web.whatsapp.com/).
 
@@ -174,22 +174,37 @@ Remove the script in the Tampermonkey dashboard and reload WhatsApp. Everything 
 
 ## Development
 
-The script is a single file with no build step. Tests run it the way Tampermonkey does, in strict mode at document start, inside [jsdom](https://github.com/jsdom/jsdom).
+`scripts/build.py` joins the files in `src/` into `dist/whatsapp-web-refined.user.js`. Edit `src/`, never `dist/`: the build overwrites it. The built file is committed so it can be installed straight from GitHub. Tests run it the way Tampermonkey does, in strict mode at document start, inside [jsdom](https://github.com/jsdom/jsdom).
 
 ```bash
 npm install
-npm test          # syntax check plus smoke tests (CI runs this)
+python scripts/build.py          # rebuild dist/
+python scripts/build.py --check  # verify the built file is current (CI)
+npm test                         # syntax check plus smoke tests
 ```
 
 | Path | Purpose |
 |---|---|
-| `whatsapp-web-refined.user.js` | The userscript, also the install and update URL |
-| `tests/smoke.test.mjs` | Boots the script in jsdom, checks the header, the stylesheet, the settings panel and settings migration |
+| `src/modules.json` | Module list and order; add new files here |
+| `src/header.js` | Metadata block and notes on how the script hooks into WhatsApp |
+| `src/settings.js`, `src/colors.js` | Defaults, option lists, storage and color helpers |
+| `src/stylesheet.js` | Every CSS rule, built from the settings |
+| `src/page-state.js` | Tags WhatsApp's elements as the page changes |
+| `src/motion.js`, `src/interface-motion.js` | Animations, replies, chat switching and dates |
+| `src/media-viewer.js`, `src/gallery-date-pill.js`, `src/speed-and-voice.js` | Media viewer, gallery, playback speed and voice notes |
+| `src/archive-icon.js`, `src/quick-menu.js`, `src/navigation.js`, `src/panel-resize.js` | Archive and quick menu buttons, left bar and dock, resizable panels |
+| `src/settings-panel.js`, `src/whatsapp-settings-entry.js` | Settings panel and its entry in WhatsApp's own settings |
+| `src/shortcuts.js` | Keyboard shortcuts and the userscript menu command |
+| `dist/whatsapp-web-refined.user.js` | The built userscript, also the install and update URL |
+| `scripts/build.py` | Joins `src/` into `dist/` |
+| `tests/smoke.test.js` | Boots the script in jsdom, checks the header, the stylesheet, the settings panel and settings migration |
 | `assets/` | Project icon, SVG source and the PNG used by Tampermonkey; `assets/legacy/` keeps the previous icon |
-| `.github/workflows/ci.yml` | Runs the tests on every push and pull request |
+| `.github/workflows/ci.yml` | Checks that `dist/` is current and runs the tests on every push and pull request |
 | `CHANGELOG.md` | Version history |
 
-To try a change, paste the file into a new Tampermonkey script, or point Tampermonkey at your local file with **Allow access to file URLs** turned on.
+All modules share one function scope, so a name declared in one is visible in the others.
+
+To try a change, build, then paste the file in `dist/` into a new Tampermonkey script, or point Tampermonkey at your local file with **Allow access to file URLs** turned on.
 
 Rules for contributors:
 
@@ -198,7 +213,7 @@ Rules for contributors:
 - Prefer icon names over `aria-label` text, which changes with the UI language.
 - Animate with `opacity`, `translate` and `scale`. WhatsApp positions list rows with `transform`, and the independent properties compose with it.
 - Anything a feature adds to the page lives in its own shadow root.
-- Bump `@version` in the header and `version` in `package.json` together, and add a line to the changelog.
+- Bump `version` in `package.json` (the build copies it to the header), and add a line to the changelog.
 
 ## License
 
