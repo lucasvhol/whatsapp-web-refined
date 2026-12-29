@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.16.1 - 2026-12-29
+
+### Fixed
+
+- WhatsApp got slow with the script on: scrolling the chat list took about 45 ms per frame, against 9 ms without it. The stylesheet no longer uses `:has()`, which made Chrome restyle the page on every change. One observer now tags the elements the rules need.
+- **Alt+↑ / ↓** at the first or last chat kept retrying forever, and each press added another loop.
+- The playback speed menu stayed open while the page scrolled under it.
+- **Alt+PgUp / PgDn** could land on a chip that opens a menu instead of filtering.
+
+### Changed
+
+- **Reset all** asks for a second click.
+
 ## 0.16.0 - 2026-12-21
 
 ### Added

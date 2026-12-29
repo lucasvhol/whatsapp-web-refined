@@ -186,6 +186,7 @@ To try a change, paste the file into a new Tampermonkey script, or point Tamperm
 Rules for contributors:
 
 - Hook into stable attributes only: `data-testid`, ids, roles and svg `<title>` icon names. Never hashed class names or `@keyframes` names, which change with every WhatsApp release.
+- Never use `:has()` in the stylesheet. WhatsApp changes the page constantly, and Chrome restyles broadly on each change. Tag the element in `syncPage()` or `tagMessage()` and match the `data-wr-*` attribute.
 - Prefer icon names over `aria-label` text, which changes with the UI language.
 - Animate with `opacity`, `translate` and `scale`. WhatsApp positions list rows with `transform`, and the independent properties compose with it.
 - Anything a feature adds to the page lives in its own shadow root.

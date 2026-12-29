@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.16.0
+// @version      0.16.1
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -59,6 +59,12 @@
  *          data-testid="drawer-right" for contact and group info. Sizes are set on those boxes;
  *          the centered info popup makes drawer-right position: fixed, since its content sits in
  *          absolutely positioned layers that follow the box.
+ *
+ * Page state  The stylesheet has no :has(). WhatsApp changes the DOM constantly, and every :has() on a
+ *          broad selector made Chrome restyle the page on each change (45ms per frame while
+ *          scrolling the chat list, against 9ms without). One observer (see "page state") tags
+ *          elements with data-wr-* attributes and lists what is open in html[data-wr-ui], and the
+ *          rules read those. Observer callbacks run before paint, so nothing flashes.
  *
  * Known limit: chat list rows are virtualized with a JS-computed fixed height (76px),
  * so their height cannot change from CSS. Compact mode tightens the conversation instead.
@@ -348,10 +354,9 @@
 
   function bubbleCss(s) {
     const C = '#main [data-testid="msg-container"]';
-    const SENT = '[data-testid="msg-meta"] [aria-label]';
     const SURF = `${C} > div:first-of-type`;
-    const OUT = `${C}:has(${SENT}) > div:first-of-type`;
-    const IN = `${C}:not(:has(${SENT})) > div:first-of-type`;
+    const OUT = `${C}[data-wr-dir="out"] > div:first-of-type`;
+    const IN = `${C}[data-wr-dir="in"] > div:first-of-type`;
     const css = [];
 
     if (s.bubbleRadius > 0) {
@@ -359,8 +364,8 @@
 #main :is([data-testid="tail-in"], [data-testid="tail-out"]) { display: none !important; }`);
       if (s.bubbleGroupCorner) {
         const r = Math.min(4, s.bubbleRadius);
-        css.push(`${C}:has(> [data-testid="tail-in"]) > div:first-of-type { border-top-left-radius: ${r}px !important; }
-${C}:has(> [data-testid="tail-out"]) > div:first-of-type { border-top-right-radius: ${r}px !important; }`);
+        css.push(`${C}[data-wr-tail="in"] > div:first-of-type { border-top-left-radius: ${r}px !important; }
+${C}[data-wr-tail="out"] > div:first-of-type { border-top-right-radius: ${r}px !important; }`);
       }
     }
 
@@ -380,7 +385,7 @@ ${OUT} { box-shadow: ${outShadow.join(', ') || 'none'} !important; }`);
       css.push(`#main [data-testid="selectable-text"] { font-size: ${s.messageFontSize}px !important; line-height: ${Math.round(s.messageFontSize * 1.45)}px !important; }`);
     }
     if (s.bubblePadding > 0) {
-      css.push(`${SURF}:not(:has(img, video, canvas)) { padding: ${s.bubblePadding}px ${s.bubblePadding + 2}px !important; }`);
+      css.push(`${C}:not([data-wr-media]) > div:first-of-type { padding: ${s.bubblePadding}px ${s.bubblePadding + 2}px !important; }`);
     }
     if (s.metaOnHover) {
       css.push(`#main [data-testid="msg-meta"] { opacity: 0; transition: opacity .15s; }
@@ -401,7 +406,6 @@ ${OUT} { box-shadow: ${outShadow.join(', ') || 'none'} !important; }`);
   // (the one that owns the tail), using URLs syncConversationAvatars() exposes.
   function oneSidedCss(s) {
     const C = '#main [data-testid="msg-container"]';
-    const SENT = '[data-testid="msg-meta"] [aria-label]';
     const css = [`
 ${C} { margin-inline: 0 auto !important; }
 #main :is([data-testid="tail-in"], [data-testid="tail-out"]) { display: none !important; }
@@ -412,12 +416,17 @@ ${C} > div:first-of-type { border-radius: ${Math.max(s.bubbleRadius, 10)}px !imp
   background: ${v} center / cover no-repeat, var(--WDS-surface-elevated-emphasized, #242626);
   box-shadow: 0 0 0 1px ${alpha(s.text, 0.06)};`;
       css.push(`
-${C}:has(> [data-testid^="tail"]) { position: relative; }
-${C}:has(> [data-testid^="tail"]):has(${SENT})::after {${avatar('var(--wr-avatar-me, none)')} }
-#main:not([data-wr-native-avatars]) [data-testid="msg-container"]:has(> [data-testid^="tail"]):not(:has(${SENT}))::after {${avatar('var(--wr-avatar-peer, none)')} }`);
+${C}[data-wr-tail] { position: relative; }
+${C}[data-wr-tail][data-wr-dir="out"]::after {${avatar('var(--wr-avatar-me, none)')} }
+#main:not([data-wr-native-avatars]) [data-testid="msg-container"][data-wr-tail][data-wr-dir="in"]::after {${avatar('var(--wr-avatar-peer, none)')} }`);
     }
     return css.join('\n');
   }
+
+  // Selectors for the page state kept by syncPage(): html[data-wr-ui~="menu"] and friends.
+  const ui = (name) => `html[data-wr-ui~="${name}"]`;
+  const uiAny = (...names) => `:is(${names.map(ui).join(', ')})`;
+  const TITLE_HDR = 'header[data-wr-listhdr]';
 
   function archiveCss(s) {
     const BTN = '#pane-side > [data-testid="chatlist-panel-archived-button"]';
@@ -437,7 +446,7 @@ ${BTN} svg { width: 18px; height: 18px; opacity: .7; }`;
     // z-index 400 keeps it clickable above WA's full-size transparent layers, so it is
     // hidden whenever a menu, dialog or the viewer is open.
     const anchors = {
-      title: `header[data-testid="chatlist-header"]:not(:has([data-testid="navbar-primary-section"]))`,
+      title: TITLE_HDR,
       side: `[data-testid="navbar-primary-section"] > div:first-child`,
       filters: `[data-testid="chat_list_filters_row"]`,
     };
@@ -448,8 +457,8 @@ ${BTN} svg { width: 18px; height: 18px; opacity: .7; }`;
       side: 'top: calc(anchor(bottom) + 8px); left: anchor(left); width: anchor-size(width); height: 40px; justify-content: center;',
       filters: 'top: anchor(top); height: anchor-size(height); right: calc(anchor(right) + 10px);',
     };
-    const coveredBy = ['[role="menu"]', '[role="dialog"]', '[data-wr-viewer]'];
-    if (mode !== 'side') coveredBy.push('[data-testid="drawer-left"] header');
+    const coveredBy = ['menu', 'dialog', 'viewer'];
+    if (mode !== 'side') coveredBy.push('drawer');
     return `
 ${BTN} { display: none !important; }
 ${anchors[mode]} { anchor-name: --wr-archive-anchor; }
@@ -459,13 +468,11 @@ ${mode === 'filters' ? '[data-testid="chat_list_filters_row"] { padding-inline-e
   ${place[mode]}
   display: flex; align-items: center;
 }
-#wr-archive[hidden], html:has(${coveredBy.join(', ')}) #wr-archive { display: none !important; }`;
-    return '';
+#wr-archive[hidden], ${uiAny(...coveredBy)} #wr-archive { display: none !important; }`;
   }
 
   // Quick menu: our + button sits right after the title (the wordmark, or the plain title text
   // where WA shows no wordmark) and toggles the Refined settings panel. Hidden wherever the title is covered.
-  const TITLE_HDR = 'header[data-testid="chatlist-header"]:not(:has([data-testid="navbar-primary-section"]))';
   function quickMenuCss(s) {
     if (!s.titleMenuButton) return '#wr-quickmenu { display: none !important; }';
     // both get the name; the wordmark comes later in tree order, so it wins when present
@@ -476,7 +483,7 @@ ${TITLE_HDR} [data-testid="wa-wordmark"] svg { anchor-name: --wr-title; }
   position: fixed; position-anchor: --wr-title; z-index: 400;
   top: calc(anchor(center) - 16px); left: calc(anchor(right) + 6px);
 }
-#wr-quickmenu[hidden], html:has([role="dialog"], [data-wr-viewer], [data-testid="drawer-left"] header) #wr-quickmenu { display: none !important; }`;
+#wr-quickmenu[hidden], ${uiAny('dialog', 'viewer', 'drawer')} #wr-quickmenu { display: none !important; }`;
   }
 
   // Media gallery ("Mídias"). WhatsApp always lays it out in 5 columns and computes row heights from the
@@ -484,14 +491,14 @@ ${TITLE_HDR} [data-testid="wa-wordmark"] svg { anchor-name: --wr-title; }
   function hubCss(s) {
     const H = '[data-testid="media-hub-modal"]';
     const BAR = `${H} [data-testid="popup-contents"] > div:first-child`;
-    const HDR = `${H} [role="grid"] > [role="listitem"] > div:first-child:not(:has([role="gridcell"]))`;
+    const HDR = `${H} [data-wr-hub-head]`;
     const css = [`${H} { anchor-name: --wr-hub; }`];
     if (s.hubLayout !== 'default') {
       const tile = Math.min(260, Math.max(70, Number(s.hubTile) || 120));
       css.push(`
 ${H} { height: calc(100% - 32px) !important; max-height: none !important; }
 /* narrow only on the Mídias tab; Documentos and Links are tables that need the room */
-${H}:has([data-testid="tab-media"][aria-selected="true"]) {
+${H}[data-wr-hub-tab="media"] {
   width: min(calc(5 * ${tile}px + 18px), calc(100vw - 32px)) !important; min-width: 0 !important; max-width: none !important;
 }
 ${H} [data-testid="popup-contents"] { height: 100% !important; max-height: none !important; display: flex !important; flex-direction: column !important; }
@@ -499,13 +506,13 @@ ${H} [data-testid="popup-contents"] > :last-child { flex: 1 1 0 !important; min-
 ${BAR} { flex-wrap: wrap !important; height: auto !important; row-gap: 0; }
 ${BAR} > :first-child { flex: 1 1 0 !important; min-width: 0 !important; }
 ${BAR} > :first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-${BAR} > :has([role="tablist"]) { order: 2; flex: 1 0 100% !important; }
+${BAR} > [data-wr-hub-tabs] { order: 2; flex: 1 0 100% !important; }
 ${BAR} [role="tablist"] { width: 100% !important; }
 ${BAR} [role="tab"] { flex: 1 1 0 !important; min-width: 0 !important; white-space: nowrap; }
-${BAR} > :last-child:not(:has([role="tablist"])) { order: 1; flex: 0 0 auto !important; width: auto !important; }`);
+${BAR} > :last-child:not([data-wr-hub-tabs]) { order: 1; flex: 0 0 auto !important; width: auto !important; }`);
       if (s.hubLayout === 'side') {
         // the parent is a column flexbox, so align-items is the horizontal axis
-        css.push(`:has(> ${H}) { align-items: flex-end !important; padding-right: 16px; box-sizing: border-box; }
+        css.push(`[data-wr-hub-wrap] { align-items: flex-end !important; padding-right: 16px; box-sizing: border-box; }
 ${H} { animation: wr-hub-side .28s cubic-bezier(0.16, 1, 0.3, 1); }
 @keyframes wr-hub-side { from { opacity: 0; transform: translateX(24px); } }`);
       }
@@ -523,7 +530,7 @@ ${HDR} > :nth-child(2) { font-size: 13px !important; color: var(--WDS-content-de
   top: calc(anchor(top) + var(--wr-hubpill-top, 80px)); left: anchor(center); translate: -50% 0;
   pointer-events: none; transition: opacity .25s, transform .25s cubic-bezier(0.16, 1, 0.3, 1); }
 #wr-hubpill:not([data-on]) { opacity: 0; transform: translateY(-6px); }
-html:not(:has(${H})) #wr-hubpill { display: none; }`);
+html:not([data-wr-ui~="hub"]) #wr-hubpill { display: none; }`);
     } else {
       css.push('#wr-hubpill { display: none; }');
     }
@@ -538,7 +545,7 @@ html:not(:has(${H})) #wr-hubpill { display: none; }`);
       css.push(`[data-testid="media-viewer-modal"] video { anchor-name: --wr-video; }
 #wr-vspeed { position: fixed; position-anchor: --wr-video; z-index: 2147483645;
   bottom: calc(anchor(bottom) + 14px); right: calc(anchor(right) + 14px); transition: opacity .3s; }
-html:not(:has([data-testid="media-viewer-modal"] video)) #wr-vspeed { display: none; }
+html:not([data-wr-ui~="video"]) #wr-vspeed { display: none; }
 html[data-wr-idle] #wr-vspeed { opacity: 0; }`);
     } else {
       css.push(`#wr-vspeed { display: none; }`);
@@ -589,12 +596,12 @@ html[data-wr-idle] ${V} { cursor: none; }`);
   // is always present; while closed it holds one empty <span>, while open its content sits in
   // absolutely positioned layers that fill it, so changing its box resizes or moves the panel.
   // Sizes read --wr-*-w/h first, which the drag grips set while dragging (see startGripDrag).
-  const LIST_SEL = 'div:has(> #side)';
+  const LIST_SEL = 'div[data-wr-list]';
   // WA keeps a second, overlay row for drawers: drawer-left (settings, archived, new chat) at the
   // list's 30% and drawer-middle after it, whose 1px left border shows over the chat. Both follow
   // the list's size so that line stays on the list edge.
   const DRAWER_LEFT = '[data-testid="drawer-left"]';
-  const INFO_OPEN = '[data-testid="drawer-right"]:has(> span > *)';
+  const INFO_OPEN = '[data-testid="drawer-right"][data-wr-open]';
   const OVERLAYS = '[data-wr-viewer], [data-testid="media-viewer-modal"], [data-testid="media-hub-modal"], [role="dialog"]';
 
   function panelsCss(s) {
@@ -633,9 +640,9 @@ ${INFO_OPEN} {
 #wr-grip-info { position-anchor: --wr-info; top: anchor(top); bottom: anchor(bottom); left: calc(anchor(${center ? 'right' : 'left'}) - 3px); width: 6px; cursor: col-resize; }
 #wr-grip-info-h { position-anchor: --wr-info; left: anchor(left); right: anchor(right); top: calc(anchor(bottom) - 3px); height: 6px; cursor: row-resize; }
 ${center ? '' : '#wr-grip-info-h { display: none !important; }'}
-html:not(:has(#side)) #wr-grip-list { display: none !important; }
-html:not(:has([data-testid="drawer-right"] > span > *)) :is(#wr-grip-info, #wr-grip-info-h) { display: none !important; }
-html:has(${OVERLAYS}) :is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { display: none !important; }
+html:not([data-wr-ui~="list"]) #wr-grip-list { display: none !important; }
+html:not([data-wr-ui~="info"]) :is(#wr-grip-info, #wr-grip-info-h) { display: none !important; }
+${uiAny('viewer', 'hub', 'dialog')} :is(#wr-grip-list, #wr-grip-info, #wr-grip-info-h) { display: none !important; }
 html[data-wr-resizing] { cursor: var(--wr-resize-cursor) !important; user-select: none !important; }
 html[data-wr-resizing] #app { pointer-events: none; }`);
     } else {
@@ -657,7 +664,7 @@ html[data-wr-resizing] #app { pointer-events: none; }`);
     const css = [];
     // a left drawer (settings, archived, new chat) opens over the list, so it gets its width back
     css.push(`
-${ON}:not(:has(${DRAWER_LEFT} header)) :is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 0 ${AVATAR_LIST.width}px !important; min-width: 0 !important; max-width: none !important; }
+${ON}:not([data-wr-ui~="drawer"]) :is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 0 ${AVATAR_LIST.width}px !important; min-width: 0 !important; max-width: none !important; }
 ${ON} #side > :not(#pane-side), ${ON} #pane-side > [data-testid="chatlist-panel-archived-button"], ${ON} :is(#wr-archive, #wr-quickmenu) { display: none !important; }
 ${ON} #pane-side { overflow-x: hidden !important; scrollbar-width: none; }
 ${ON} ${ROW} { anchor-scope: --wr-avatar; }
@@ -690,7 +697,7 @@ ${FRAME} [data-testid="cell-frame-secondary"] { justify-content: flex-end !impor
 @container wr-list (max-width: 320px) {
   ${NARROW} { margin-inline: 6px !important; }
   ${NARROW} > div:first-child > div { padding-inline: 4px 10px !important; }
-  ${NARROW} > div:nth-child(2) [role="gridcell"]:has(> [data-testid="cell-frame-title"]) { flex-wrap: wrap !important; }
+  ${NARROW} > div:nth-child(2) [data-wr-titlecell] { flex-wrap: wrap !important; }
   ${NARROW} [data-testid="cell-frame-title"] { flex: 1 0 100% !important; }
   ${NARROW} [data-testid="cell-frame-primary-detail"] { margin: 0 !important; line-height: 20px; }
   ${NARROW} [data-testid="cell-frame-secondary"] { margin-top: -20px !important; pointer-events: none; }
@@ -739,7 +746,7 @@ html body,
       // (tails stay in the DOM even when hidden by the radius option).
       css.push(`
 #main [role="row"] [data-testid^="conv-msg"] { padding-bottom: 1px !important; }
-#main [role="row"]:has(:is([data-testid="tail-in"], [data-testid="tail-out"])) [data-testid^="conv-msg"] {
+#main [role="row"][data-wr-group] [data-testid^="conv-msg"] {
   padding-top: 7px !important;
 }`);
     }
@@ -774,11 +781,11 @@ html body,
   position: fixed; left: 10px; bottom: 10px; z-index: 400;
 }
 #wr-dock { transition: opacity .2s; }
-html:has([data-testid="drawer-left"] header) #wr-dock:not(:hover) { opacity: .35; }
-#wr-dock[hidden], html:has([role="menu"], [role="dialog"], [data-wr-viewer]) #wr-dock { display: none !important; }`);
+${ui('drawer')} #wr-dock:not(:hover) { opacity: .35; }
+#wr-dock[hidden], ${uiAny('menu', 'dialog', 'viewer')} #wr-dock { display: none !important; }`);
     }
 
-    const NAV = 'header:has(> div > [data-testid="navbar-primary-section"])';
+    const NAV = 'header[data-wr-navbar]';
     if (s.navMode === 'hidden') {
       css.push(`${NAV} { display: none !important; }`);
     } else if (s.navMode === 'autohide') {
@@ -799,8 +806,7 @@ ${NAV}::after {
   border-radius: 3px 0 0 3px; background: var(--WDS-accent);
   opacity: 0; transition: opacity .2s;
 }
-/* unread marker on the hover strip: Chats' unread badge is rendered as its button's next sibling */
-${NAV}:has([data-wr-nav="chats"] > [data-navbar-item] + *)::after { opacity: 1; }
+${ui('unread')} ${NAV}::after { opacity: 1; }
 ${NAV}:hover::after { opacity: 0; }`);
     }
 
@@ -825,7 +831,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     }
     const hiddenChips = (s.hiddenFilters ?? []).filter((id) => /^[\w-]+$/.test(id));
     if (s.filterMode !== 'hidden' && hiddenChips.length) {
-      css.push(`${hiddenChips.map((id) => `${ROW} span:has(> #${id})`).join(',\n')} { display: none !important; }`);
+      css.push(`${hiddenChips.map((id) => `${ROW} [data-wr-chip="${id}"]`).join(',\n')} { display: none !important; }`);
     }
 
     if (s.popupPolish) {
@@ -838,7 +844,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 
     css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s), chatListCss(s));
     // double-click reply opens the message menu for a moment; keep it invisible
-    css.push('html[data-wr-quiet] :is([role="menu"], [role="application"]:has([role="menu"])) { opacity: 0 !important; }');
+    css.push('html[data-wr-quiet] :is([role="menu"], [data-wr-menu-layer]) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
 
     css.push(`[data-testid="drawer-left"] { anchor-name: --wr-drawer; }
@@ -858,13 +864,126 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
   const applyStyles = () => {
     styleEl.textContent = buildCss(settings);
     if (!styleEl.isConnected) document.documentElement.append(styleEl);
-    if (typeof syncArchive === 'function') queueMicrotask(syncArchive);
-    if (typeof syncQuickMenu === 'function') queueMicrotask(syncQuickMenu);
-    if (typeof syncDock === 'function') queueMicrotask(syncDock);
-    if (typeof syncGrips === 'function') queueMicrotask(syncGrips);
-    if (typeof syncConversationAvatars === 'function') queueMicrotask(syncConversationAvatars);
+    // microtasks: the first call happens before the rest of the script has run
+    for (const sync of [syncPage, tagAllMessages, syncArchive, syncQuickMenu, syncDock, syncGrips, syncConversationAvatars]) queueMicrotask(sync);
   };
   applyStyles();
+
+  /* ───────────────────────── page state ───────────────────────── */
+
+  // Writes only on change, so an idle sync never invalidates style.
+  const setAttr = (el, name, value) => {
+    if (!el) return;
+    if (value === null || value === false) {
+      if (el.hasAttribute(name)) el.removeAttribute(name);
+    } else if (el.getAttribute(name) !== String(value)) el.setAttribute(name, value);
+  };
+  // Moves a marker attribute to `el`, clearing the element that held it before.
+  const marked = {};
+  const mark = (name, el) => {
+    if (marked[name] !== el) setAttr(marked[name], name, null);
+    marked[name] = el;
+    setAttr(el, name, el ? '' : null);
+  };
+
+  const MSG = '[data-testid="msg-container"]';
+  function tagMessage(c) {
+    // only sent messages have a labelled status tick inside msg-meta
+    setAttr(c, 'data-wr-dir', c.querySelector('[data-testid="msg-meta"] [aria-label]') ? 'out' : 'in');
+    // the tail is a direct child, on the first bubble of a group only
+    let tail = null;
+    for (const el of c.children) {
+      if (el.dataset.testid === 'tail-in') tail = 'in';
+      else if (el.dataset.testid === 'tail-out') tail = 'out';
+    }
+    setAttr(c, 'data-wr-tail', tail);
+    setAttr(c, 'data-wr-media', c.querySelector('img, video, canvas') ? '' : null);
+    const row = c.closest('[role="row"]');
+    if (row) setAttr(row, 'data-wr-group', row.querySelector('[data-testid="tail-in"], [data-testid="tail-out"]') ? '' : null);
+  }
+  function tagAllMessages() {
+    document.querySelectorAll(`#main ${MSG}`).forEach(tagMessage);
+  }
+
+  function tagHub(hub) {
+    mark('data-wr-hub-wrap', hub?.parentElement ?? null);
+    if (!hub) return;
+    setAttr(hub, 'data-wr-hub-tab', hub.querySelector('[data-testid="tab-media"][aria-selected="true"]') ? 'media' : 'other');
+    const bar = hub.querySelector('[data-testid="popup-contents"] > div:first-child');
+    for (const el of bar?.children ?? []) setAttr(el, 'data-wr-hub-tabs', el.querySelector('[role="tablist"]') ? '' : null);
+    // rows start with a date header or directly with tiles; the list reuses rows, so both ways are set
+    for (const row of hub.querySelectorAll('[role="grid"] > [role="listitem"]')) {
+      const head = row.firstElementChild;
+      setAttr(head, 'data-wr-hub-head', head?.tagName === 'DIV' && !head.querySelector('[role="gridcell"]') ? '' : null);
+    }
+  }
+
+  function syncPage() {
+    const q = (sel) => document.querySelector(sel);
+    const side = document.getElementById('side');
+    const primary = q('[data-testid="navbar-primary-section"]');
+    const menu = q('[role="menu"]');
+    const hub = q('[data-testid="media-hub-modal"]');
+    const info = q('[data-testid="drawer-right"]');
+    const infoOpen = !!info?.querySelector(':scope > span > *');
+
+    mark('data-wr-list', side?.parentElement ?? null);
+    mark('data-wr-navbar', primary?.closest('header') ?? null);
+    mark('data-wr-menu-layer', menu?.closest('[role="application"]') ?? null);
+    // the left bar reuses the list header's testid, so the list header is the one without it inside
+    mark('data-wr-listhdr', [...document.querySelectorAll('header[data-testid="chatlist-header"]')].find((h) => !primary || !h.contains(primary)) ?? null);
+    setAttr(info, 'data-wr-open', infoOpen ? '' : null);
+    for (const chip of document.querySelectorAll('[data-testid="chat_list_filters_row"] span > button[id]')) {
+      setAttr(chip.parentElement, 'data-wr-chip', chip.id);
+    }
+    if (settings.listHidePreviews && settings.listAutoCompact) {
+      for (const t of document.querySelectorAll('#pane-side [data-testid="cell-frame-title"]')) setAttr(t.parentElement, 'data-wr-titlecell', '');
+    }
+    tagHub(hub);
+
+    const on = {
+      list: side,
+      menu,
+      hub,
+      info: infoOpen,
+      dialog: q('[role="dialog"]'),
+      viewer: q('[data-testid="media-viewer-modal"]'),
+      video: q('[data-testid="media-viewer-modal"] video'),
+      drawer: q('[data-testid="drawer-left"] header'),
+      // Chats' unread badge is rendered as its button's next sibling
+      unread: q('[data-wr-nav="chats"] > [data-navbar-item] + *'),
+    };
+    setAttr(document.documentElement, 'data-wr-ui', Object.keys(on).filter((k) => on[k]).join(' '));
+  }
+
+  // One observer for the whole page. Its callback runs once per batch of DOM changes, before paint.
+  // Only messages touched by a batch are tagged again.
+  function onPageMutations(muts) {
+    const touched = new Set();
+    for (const m of muts) {
+      if (!(m.target instanceof Element) || !m.target.closest('#main')) {
+        // a chat can also arrive as one subtree added outside #main
+        for (const n of m.addedNodes) if (n.nodeType === 1) for (const c of n.querySelectorAll(`#main ${MSG}`)) touched.add(c);
+        continue;
+      }
+      const own = m.target.closest(MSG);
+      if (own) touched.add(own);
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches(MSG)) touched.add(n);
+        for (const c of n.querySelectorAll(MSG)) touched.add(c);
+      }
+    }
+    for (const c of touched) if (c.isConnected) tagMessage(c);
+    syncPage();
+  }
+  new MutationObserver(onPageMutations).observe(document, { childList: true, subtree: true });
+  // backstop for changes that are attribute-only, like a gallery tab being selected
+  setInterval(() => {
+    if (document.hidden) return;
+    tagAllMessages();
+    syncPage();
+  }, 2000);
 
   /* ───────────────────────── motion ───────────────────────── */
 
@@ -1285,15 +1404,18 @@ button[aria-checked="true"]::after { content: "✓"; }
         speedClose?.();
       }
     };
-    setTimeout(() => document.addEventListener('pointerdown', outside, true));
-    document.addEventListener('keydown', key, true);
-    addEventListener('scroll', speedClose, { capture: true, once: true });
-    speedClose = () => {
+    const close = () => {
+      if (speedClose !== close) return;
       menu.replaceChildren();
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', close, true);
       speedClose = null;
     };
+    speedClose = close;
+    setTimeout(() => speedClose === close && document.addEventListener('pointerdown', outside, true));
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', close, true);
   }
 
   /* voice notes: WA plays them through a detached <audio> and only cycles 1×, 1.5×, 2×.
@@ -1615,8 +1737,11 @@ button:hover { background: rgba(0,0,0,.75); }
     true,
   );
 
-  // Alt+Up/Down: previous/next chat in the list, in the order shown
-  function switchChat(dir) {
+  // Alt+Up/Down: previous/next chat in the list, in the order shown. `tries` bounds the wait for a row
+  // that is not rendered yet, and a newer key press cancels an older wait.
+  let switchSeq = 0;
+  function switchChat(dir, tries = 10, seq = ++switchSeq) {
+    if (seq !== switchSeq) return false;
     const pane = document.getElementById('pane-side');
     if (!pane) return false;
     const rows = [...pane.querySelectorAll('[role="row"]')]
@@ -1628,8 +1753,12 @@ button:hover { background: rgba(0,0,0,.75); }
     const target = cur < 0 ? rows[0] : rows[cur + dir];
     if (!target) {
       // the next row is not rendered yet: scroll one row and try again
-      pane.scrollBy({ top: dir * 72 });
-      requestAnimationFrame(() => requestAnimationFrame(() => switchChat(dir)));
+      const before = pane.scrollTop;
+      pane.scrollBy({ top: dir * 76 });
+      // a pane that no longer scrolls is at the first or last chat
+      if (tries > 0 && pane.scrollTop !== before) {
+        requestAnimationFrame(() => requestAnimationFrame(() => switchChat(dir, tries - 1, seq)));
+      }
       return true;
     }
     const hit = target.querySelector('[tabindex="-1"]');
@@ -2226,7 +2355,19 @@ footer button:hover { background: var(--hover); }
 
     panel.querySelector('.close').addEventListener('click', () => togglePanel(false));
     panel.querySelector('.back').addEventListener('click', () => togglePanel(false));
-    panel.querySelector('.reset').addEventListener('click', () => {
+    // the first click arms the button, the second one resets
+    const resetBtn = panel.querySelector('.reset');
+    let armed = 0;
+    resetBtn.addEventListener('click', () => {
+      if (!armed) {
+        resetBtn.textContent = 'Click again to reset';
+        armed = setTimeout(() => {
+          armed = 0;
+          resetBtn.textContent = 'Reset all';
+        }, 4000);
+        return;
+      }
+      clearTimeout(armed);
       settings = { ...DEFAULTS };
       save(settings);
       applyStyles();
@@ -2664,9 +2805,11 @@ button.unread .dot { display: block; }
     );
   }
 
+  // chips that open something instead of filtering
+  const NOT_FILTERS = new Set(['new-filter', 'additional-filters']);
   function cycleFilter(dir) {
     const chips = [...document.querySelectorAll('[data-testid="chat_list_filters_row"] button[aria-pressed]')]
-      .filter((b) => b.id !== 'new-filter' && !settings.hiddenFilters.includes(b.id));
+      .filter((b) => !NOT_FILTERS.has(b.id) && !settings.hiddenFilters.includes(b.id));
     if (!chips.length) return;
     const i = chips.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
     chips[(i + dir + chips.length) % chips.length].click();
