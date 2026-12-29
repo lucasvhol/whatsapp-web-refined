@@ -4,7 +4,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 
 const source = readFileSync(new URL('../whatsapp-web-refined.user.js', import.meta.url), 'utf8');
 
@@ -16,6 +16,8 @@ function boot(stored = null) {
     url: 'https://web.whatsapp.com/',
     runScripts: 'outside-only',
     pretendToBeVisual: true,
+    // script errors are collected below; this only drops jsdom's noise while a window closes
+    virtualConsole: new VirtualConsole(),
   });
   const w = dom.window;
   opened.push(w);
@@ -73,7 +75,7 @@ test('panel sizes and the centered info popup are applied from settings', () => 
   const { w, errors } = boot({ listWidth: 420, infoLayout: 'center', infoWidth: 700, infoHeight: 80 });
   assert.deepEqual(errors, []);
   const css = w.document.getElementById('wa-refined').textContent;
-  assert.match(css, /:is\(div:has\(> #side\), \[data-testid="drawer-left"\]\) \{ flex: 0 1 var\(--wr-list-w, 420px\)/, 'chat list and left drawer widths are applied');
+  assert.match(css, /:is\(div\[data-wr-list\], \[data-testid="drawer-left"\]\) \{ flex: 0 1 var\(--wr-list-w, 420px\)/, 'chat list and left drawer widths are applied');
   assert.match(css, /width: min\(var\(--wr-info-w, 700px\)/, 'popup width is applied');
   assert.match(css, /height: min\(var\(--wr-info-h, 80vh\)/, 'popup height is applied');
   assert.match(css, /#wr-grip-info-h \{ position-anchor/, 'height grip is styled in popup mode');
@@ -90,7 +92,7 @@ test('avatars-only chat list and hidden previews are applied from settings', () 
   const { w, errors } = boot({ listAvatarsOnly: true, listUnreadBadge: 'dot', listHidePreviews: true });
   assert.deepEqual(errors, []);
   const css = w.document.getElementById('wa-refined').textContent;
-  assert.match(css, /html\[data-wr-avatars\]:not\(:has\(\[data-testid="drawer-left"\] header\)\) :is\(div:has\(> #side\), \[data-testid="drawer-left"\]\) \{ flex: 0 0 84px/, 'list narrows to avatars');
+  assert.match(css, /html\[data-wr-avatars\]:not\(\[data-wr-ui~="drawer"\]\) :is\(div\[data-wr-list\], \[data-testid="drawer-left"\]\) \{ flex: 0 0 84px/, 'list narrows to avatars');
   assert.match(css, /\[data-testid="icon-unread-count"\] \{ font-size: 0 !important; width: 12px/, 'unread count shows as a dot');
   assert.match(css, /\[data-testid="cell-frame-secondary"\] > :not\(\[role="gridcell"\]\) \{ display: none/, 'previews are hidden');
 });
@@ -111,12 +113,99 @@ test('quick menu button is anchored to the title and can be turned off', () => {
   assert.doesNotMatch(off, /--wr-title/);
 });
 
-test('grip visibility rules are valid CSS (no nested :has)', () => {
-  const { w } = boot({ listWidth: 420 });
-  const css = w.document.getElementById('wa-refined').textContent;
-  for (const line of css.split('\n').filter((l) => l.includes('#wr-grip') && l.includes('display: none'))) {
-    assert.doesNotMatch(line, /:has\([^)]*:has\(/, `nested :has in: ${line}`);
-  }
+test('no setting puts :has() in the stylesheet, which restyles the page on every DOM change', () => {
+  const variants = [
+    {},
+    { chatLayout: 'onesided', bubblePadding: 4, listWidth: 420, listHidePreviews: true, listAvatarsOnly: true },
+    { navMode: 'hidden', archiveMode: 'filters', hubLayout: 'side', infoLayout: 'center', hiddenFilters: ['label_item_7'] },
+    { navMode: 'autohide', archiveMode: 'side', filterMode: 'tabs', infoWidth: 500 },
+  ];
+  for (const v of variants) assert.doesNotMatch(boot(v).w.document.getElementById('wa-refined').textContent, /:has\(/);
+});
+
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+function page(w, html) {
+  const body = w.document.createElement('body');
+  body.innerHTML = html;
+  w.document.documentElement.append(body);
+  return body;
+}
+const message = (sent, tail) =>
+  `<div role="row"><div data-testid="conv-msg-A"><div data-testid="msg-container">${tail ? `<span data-testid="tail-${sent ? 'out' : 'in'}"></span>` : ''}<div><div data-testid="msg-meta">${sent ? '<span aria-label="Read"></span>' : ''}</div></div></div></div></div>`;
+
+test('page state: messages and open surfaces are tagged as the DOM changes', async () => {
+  const { w, errors } = boot();
+  page(w, `<div id="app"><header data-testid="chatlist-header"></header><div><div id="side"></div></div><div id="main">${message(true, true)}${message(false, false)}</div><div data-testid="drawer-right"><span></span></div></div>`);
+  await tick();
+  const d = w.document;
+  const [out, inn] = d.querySelectorAll('[data-testid="msg-container"]');
+  assert.equal(out.getAttribute('data-wr-dir'), 'out');
+  assert.equal(out.getAttribute('data-wr-tail'), 'out');
+  assert.ok(out.closest('[role="row"]').hasAttribute('data-wr-group'));
+  assert.equal(inn.getAttribute('data-wr-dir'), 'in');
+  assert.ok(!inn.closest('[role="row"]').hasAttribute('data-wr-group'));
+  assert.ok(d.getElementById('side').parentElement.hasAttribute('data-wr-list'));
+
+  // a sent message gets its tick after the bubble mounts
+  inn.querySelector('[data-testid="msg-meta"]').innerHTML = '<span aria-label="Sent"></span>';
+  d.querySelector('[data-testid="drawer-right"] span').innerHTML = '<div></div>';
+  await tick();
+  assert.equal(inn.getAttribute('data-wr-dir'), 'out');
+  assert.match(d.documentElement.getAttribute('data-wr-ui'), /\blist\b.*\binfo\b/);
+
+  d.querySelector('[data-testid="drawer-right"] span').innerHTML = '';
+  await tick();
+  assert.doesNotMatch(d.documentElement.getAttribute('data-wr-ui'), /info/);
+  assert.deepEqual(errors, []);
+});
+
+test('Alt+Down on the last chat stops instead of retrying forever', async () => {
+  const { w } = boot();
+  page(w, '<div id="side"><div id="pane-side"><div role="row"><div aria-selected="true" tabindex="-1"></div></div></div></div>');
+  let calls = 0;
+  w.Element.prototype.scrollBy = () => calls++;
+  const press = () => w.dispatchEvent(new w.KeyboardEvent('keydown', { code: 'ArrowDown', altKey: true }));
+  press();
+  await tick(200);
+  assert.equal(calls, 1, 'a pane that cannot scroll is not retried');
+  // a pane that scrolls but never renders the row gives up too
+  w.Element.prototype.scrollBy = function () { calls++; this.scrollTop += 76; };
+  press();
+  await tick(900);
+  const after = calls;
+  assert.ok(after <= 13);
+  await tick(200);
+  assert.equal(calls, after);
+});
+
+test('the speed menu closes when the page scrolls', async () => {
+  const { w } = boot();
+  const body = page(w, '<button data-testid="ptt-playback-speed-btn">1.0×</button>');
+  body.firstChild.click();
+  const items = () => w.document.getElementById('wr-speed').shadowRoot.querySelectorAll('button').length;
+  assert.ok(items() > 0);
+  w.document.dispatchEvent(new w.Event('scroll'));
+  assert.equal(items(), 0);
+});
+
+test('cycling filters skips chips that are not filters', () => {
+  const { w } = boot();
+  page(w, `<div data-testid="chat_list_filters_row">${['all-filter', 'additional-filters', 'label_item_1', 'new-filter'].map((id, i) => `<span><button id="${id}" aria-pressed="${i === 0}"></button></span>`).join('')}</div>`);
+  const clicked = [];
+  w.document.addEventListener('click', (e) => clicked.push(e.target.id));
+  for (const code of ['PageDown', 'PageUp']) w.dispatchEvent(new w.KeyboardEvent('keydown', { code, altKey: true }));
+  assert.deepEqual(clicked, ['label_item_1', 'label_item_1']);
+});
+
+test('Reset all needs a second click', () => {
+  const { w, store, commands } = boot({ bubbleRadius: 3 });
+  page(w, '');
+  commands[0].fn();
+  const reset = () => w.document.getElementById('wa-refined-panel').shadowRoot.querySelector('.reset');
+  reset().click();
+  assert.equal(JSON.parse(store.get('wa-refined-settings')).bubbleRadius, 3);
+  reset().click();
+  assert.equal(JSON.parse(store.get('wa-refined-settings')).bubbleRadius, 12);
 });
 
 test('the + beside the title toggles the Refined settings panel', async () => {
