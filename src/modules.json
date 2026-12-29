@@ -1,0 +1,18 @@
+[
+  "settings.js",
+  "colors.js",
+  "stylesheet.js",
+  "page-state.js",
+  "motion.js",
+  "media-viewer.js",
+  "gallery-date-pill.js",
+  "speed-and-voice.js",
+  "interface-motion.js",
+  "archive-icon.js",
+  "quick-menu.js",
+  "settings-panel.js",
+  "whatsapp-settings-entry.js",
+  "navigation.js",
+  "panel-resize.js",
+  "shortcuts.js"
+]

@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- **The install link moved** to `dist/whatsapp-web-refined.user.js`. Install once from the new link; settings stay.
+- The source is split into modules in `src/` and joined by `scripts/build.py`.
+
 ## 0.18.0 - 2026-12-29
 
 ### Added

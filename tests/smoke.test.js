@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const source = readFileSync(new URL('../whatsapp-web-refined.user.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../dist/whatsapp-web-refined.user.js', import.meta.url), 'utf8');
 
 const opened = [];
 after(() => opened.forEach((w) => w.close()));
@@ -107,7 +107,7 @@ test('theme also writes the -RGB token twins WhatsApp reads for translucent laye
 test('quick menu button is anchored to the title and can be turned off', () => {
   const on = boot().w.document.getElementById('wa-refined').textContent;
   assert.match(on, /\[data-testid="wa-wordmark"\] svg \{ anchor-name: --wr-title; \}/);
-  assert.match(on, /#wr-quickmenu \{\n  position: fixed; position-anchor: --wr-title;/);
+  assert.match(on, /#wr-quickmenu \{\s+position: fixed; position-anchor: --wr-title;/);
   const off = boot({ titleMenuButton: false }).w.document.getElementById('wa-refined').textContent;
   assert.match(off, /#wr-quickmenu \{ display: none !important; \}/);
   assert.doesNotMatch(off, /--wr-title/);
