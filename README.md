@@ -51,6 +51,7 @@ Tampermonkey checks this repository for updates on its own.
 | 🎙️ | **Voice notes** | The speed button opens a menu from 0.5× to 3× instead of cycling, and your choice is remembered. |
 | 🗂️ | **Media gallery** | Compact layout, centered or as a side panel, with adjustable thumbnail size. A floating date label while scrolling, single-line date headers, captions on hover. |
 | ✨ | **Motion** | New messages slide in, chats fade in when you switch, search results cascade, photos sharpen as they download, the reply preview slides up. Popups lose their wobble, and drawers open with a single reflow instead of nine. |
+| 🔒 | **Privacy blur** | Blur names, previews, photos, messages and media while sharing your screen. Hover reveals an item, and the page can blur itself when idle. |
 | ⚙️ | **Settings page** | A **WhatsApp Refined** entry in WhatsApp's own settings, plus a floating panel on Alt+Shift+W, with search and tabs. |
 
 ## Keyboard shortcuts
@@ -63,6 +64,7 @@ Tampermonkey checks this repository for updates on its own.
 | `Alt` + `↑` / `↓` | Previous or next chat in the list |
 | `Alt` + `1` … `7` | Switch sections of the left bar |
 | `Alt` + `A` | Open archived chats |
+| `Alt` + `B` | Turn privacy blur on or off |
 | `Alt` + `PgUp` / `PgDn` | Previous or next filter chip |
 | Double-click a message | Reply to it |
 
@@ -93,6 +95,7 @@ Open **Settings → WhatsApp Refined** inside WhatsApp, or press `Alt` + `Shift`
 | **List** | Chat list width, avatars only, hidden previews and narrow-row layout, resize grips, filter chips, archive placement, the settings button beside the title |
 | **Viewer** | Media viewer, video, media gallery |
 | **Motion** | Interface animations, popup polish, reflow and easing controls |
+| **Privacy** | What to blur, strength, reveal on hover, blur when idle |
 
 Settings live in Tampermonkey's storage, so they survive logging out of WhatsApp, which clears the site's own storage.
 
@@ -113,6 +116,7 @@ Settings live in Tampermonkey's storage, so they survive logging out of WhatsApp
 - **Date headers in the gallery.** WhatsApp reserves a fixed height for them, so they can be restyled but not made shorter.
 - **Double-click to reply.** It opens the message menu out of sight and picks **Reply**. Double-clicking to select a word inside a message no longer selects it while this is on.
 - **Chat list rows.** WhatsApp gives every row a fixed height in JavaScript, so hiding previews or showing avatars only restyles rows without making them shorter.
+- **Privacy blur.** It covers the page only. Desktop notifications, the open media viewer and the contact info panel are not blurred.
 - **Panel sizes.** The conversation always keeps at least 360 px, so a wide chat list or info panel shrinks back on a narrow window. Double-click a panel edge to return to WhatsApp's size.
 - **Alt + ↑ / ↓.** It follows the chat list as rendered, so it moves within the current filter or search results.
 - **Language.** Labels in the settings page are in English. WhatsApp itself stays in your language.
