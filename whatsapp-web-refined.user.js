@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.16.1
+// @version      0.17.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -159,6 +159,16 @@
     filterMode: 'default',        // default | compact | tabs | hidden
     hiddenFilters: [],            // chip ids, e.g. "label_item_7"
     filterShortcuts: true,        // Alt+PageUp / Alt+PageDown
+    privacyBlur: false,           // blur what is picked below; Alt+B toggles it
+    privacyIdle: 0,               // seconds without input before the page blurs on its own, 0 = off
+    privacyHover: true,           // hovering an item reveals it
+    privacyAmount: 6,             // px
+    privacyNames: true,
+    privacyPreviews: true,
+    privacyPhotos: true,
+    privacyMessages: true,
+    privacyMedia: true,
+    privacyShortcut: true,        // Alt+B
     popupPolish: true,
     holdLayoutAnimations: true,
     smoothEnterMotions: true,
@@ -262,7 +272,7 @@
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const merged = { ...DEFAULTS, ...(parsed ?? {}) };
       if (merged.archiveMode === 'icon') merged.archiveMode = 'title'; // 0.4.0 value
-      if (!['theme', 'chat', 'sidebar', 'list', 'viewer', 'motion'].includes(merged.panelTab)) merged.panelTab = 'theme';
+      if (!['theme', 'chat', 'sidebar', 'list', 'viewer', 'motion', 'privacy'].includes(merged.panelTab)) merged.panelTab = 'theme';
       if (/^"Roboto Variable"/.test(merged.font)) merged.font = ''; // 0.5 "Roboto" was WA's own font
       if (merged.font === '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif') merged.font = DEFAULTS.font;
       return merged;
@@ -708,6 +718,40 @@ ${FRAME} [data-testid="cell-frame-secondary"] { justify-content: flex-end !impor
     return css.join('\n');
   }
 
+  // Privacy blur. html[data-wr-private] is "on" (hover reveals) or "idle" (nothing does, because the
+  // pointer may be resting on a chat); see syncPrivacy().
+  function privacyCss(s) {
+    if (!s.privacyBlur && !s.privacyIdle) return '';
+    const ROW = '#pane-side [role="row"]';
+    const MSG_ROW = '#main [role="row"]';
+    const HEAD = '[data-testid="conversation-header"]';
+    const BUBBLE = '[data-testid="msg-container"]';
+    // [setting, the box whose hover reveals it, what gets blurred inside the box]
+    const targets = [
+      ['privacyNames', ROW, ':is([data-testid="cell-frame-title"], [data-testid="cell-frame-label"])'], // label: the community
+      ['privacyNames', HEAD, '[data-testid="conversation-info-header-chat-title"]'],
+      ['privacyNames', HEAD, '[data-testid="chat-subtitle"]'], // members of a group
+      ['privacyPreviews', ROW, '[data-testid="cell-frame-secondary"] > :not([role="gridcell"])'],
+      ['privacyPhotos', ROW, 'img:not([data-testid="cell-frame-title"] img, [data-testid="cell-frame-secondary"] img)'], // emoji are images too
+      ['privacyPhotos', HEAD, '[data-testid="conversation-header-avatar"]'],
+      ['privacyPhotos', MSG_ROW, `img:not(${BUBBLE} img)`],
+      ['privacyPhotos', MSG_ROW, `${BUBBLE}::after`], // the avatars this script draws in the one-sided layout
+      // the whole bubble, so sender names, quotes, documents and link previews are covered too
+      ['privacyMessages', MSG_ROW, `${BUBBLE} > div:first-of-type > *`],
+      ['privacyMedia', MSG_ROW, `${BUBBLE} :is(img, video, canvas):not([data-testid="selectable-text"] *)`],
+      ['privacyMedia', '[data-testid="media-hub-modal"] [role="gridcell"]', ':is(img, video, canvas, [data-testid="media-canvas"])'],
+    ].filter(([key]) => s[key]);
+    if (!targets.length) return '';
+    // plain selectors, not one :is() list, whose specificity would beat the hover rule below
+    const css = [
+      `${targets.map(([, box, t]) => `html[data-wr-private] ${box} ${t}`).join(',\n')} { filter: blur(${s.privacyAmount}px) !important; }`,
+    ];
+    if (s.privacyHover) {
+      css.push(`${targets.map(([, box, t]) => `html[data-wr-private="on"] ${box}:hover ${t}`).join(',\n')} { filter: none !important; }`);
+    }
+    return css.join('\n');
+  }
+
   // fall back to the top bar when the chosen anchor is hidden or moved by another option
   const effectiveArchiveMode = (s) => {
     if (s.archiveMode === 'filters' && s.filterMode === 'hidden') return 'title';
@@ -842,7 +886,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 }`);
     }
 
-    css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s), chatListCss(s));
+    css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s), chatListCss(s), privacyCss(s));
     // double-click reply opens the message menu for a moment; keep it invisible
     css.push('html[data-wr-quiet] :is([role="menu"], [data-wr-menu-layer]) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
@@ -859,9 +903,34 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     return css.join('\n');
   }
 
+  /* privacy state: on while the switch is on, idle after privacyIdle seconds without input */
+  let lastInput = Date.now();
+  let idleCheck = 0;
+  function syncPrivacy() {
+    const root = document.documentElement;
+    const limit = settings.privacyIdle * 1000;
+    const quiet = Date.now() - lastInput;
+    const state = limit && quiet >= limit ? 'idle' : settings.privacyBlur ? 'on' : null;
+    if (state) root.setAttribute('data-wr-private', state);
+    else root.removeAttribute('data-wr-private');
+    clearTimeout(idleCheck);
+    if (limit && state !== 'idle') idleCheck = setTimeout(syncPrivacy, limit - quiet + 50);
+  }
+  for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown']) {
+    window.addEventListener(
+      type,
+      () => {
+        lastInput = Date.now();
+        if (document.documentElement.getAttribute('data-wr-private') === 'idle') syncPrivacy();
+      },
+      { capture: true, passive: true },
+    );
+  }
+
   const styleEl = document.createElement('style');
   styleEl.id = 'wa-refined';
   const applyStyles = () => {
+    syncPrivacy(); // before the first paint, so nothing shows unblurred on load
     styleEl.textContent = buildCss(settings);
     if (!styleEl.isConnected) document.documentElement.append(styleEl);
     // microtasks: the first call happens before the rest of the script has run
@@ -1976,9 +2045,11 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     ['list', 'List'],
     ['viewer', 'Viewer'],
     ['motion', 'Motion'],
+    ['privacy', 'Privacy'],
   ];
 
   const anyBorder = (s) => s.bubbleBorderIn > 0 || s.bubbleBorderOut > 0;
+  const privacyOn = (s) => s.privacyBlur || s.privacyIdle > 0;
   const dockOn = (s) => s.navMode === 'hidden' && s.navDock;
 
   const FIELDS = [
@@ -2087,6 +2158,19 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'holdLayoutAnimations', label: 'Faster drawer opening', hint: 'One layout pass instead of nine', type: 'checkbox' },
     { key: 'smoothEnterMotions', label: 'Smoother enter animations', type: 'checkbox' },
     { dynamic: 'stats' },
+
+    { tab: 'privacy', group: 'Privacy blur' },
+    { key: 'privacyBlur', label: 'Blur the page', hint: 'For screen sharing or working in public', type: 'checkbox' },
+    { key: 'privacyIdle', label: 'Blur when idle', hint: 'After this long without mouse or keyboard input', type: 'range', min: 0, max: 600, step: 15, unit: ' s', zero: 'Off' },
+    { key: 'privacyHover', label: 'Reveal on hover', hint: 'Not while idle', type: 'checkbox', when: privacyOn },
+    { key: 'privacyAmount', label: 'Strength', type: 'range', min: 3, max: 16, step: 1, unit: 'px', when: privacyOn },
+    { key: 'privacyShortcut', label: 'Toggle with Alt + B', type: 'checkbox' },
+    { tab: 'privacy', group: 'What to blur' },
+    { key: 'privacyNames', label: 'Chat names', type: 'checkbox', when: privacyOn },
+    { key: 'privacyPreviews', label: 'Message previews in the list', type: 'checkbox', when: privacyOn },
+    { key: 'privacyPhotos', label: 'Profile photos', type: 'checkbox', when: privacyOn },
+    { key: 'privacyMessages', label: 'Messages', hint: 'The whole bubble, with any media in it', type: 'checkbox', when: privacyOn },
+    { key: 'privacyMedia', label: 'Photos and videos', type: 'checkbox', when: privacyOn },
   ];
 
   const PANEL_CSS = `
@@ -2098,7 +2182,7 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
   --dim: var(--WDS-content-deemphasized, rgba(230,233,235,.58)); --hover: var(--WDS-surface-highlight, rgba(255,255,255,.06));
   --field: var(--WDS-surface-elevated-emphasized, #242626);
   position: fixed; top: 16px; right: 16px; z-index: 2147483647;
-  width: 400px; height: min(640px, calc(100vh - 32px));
+  width: 430px; max-width: calc(100vw - 32px); height: min(640px, calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 16px;
   box-shadow: 0 28px 70px -16px rgba(0,0,0,.65), 0 2px 10px rgba(0,0,0,.3);
@@ -2840,6 +2924,10 @@ button.unread .dot { display: block; }
         handled = true;
       } else if (!e.shiftKey && settings.navShortcuts && /^Digit[1-7]$/.test(e.code)) {
         handled = clickNav(Number(e.code.slice(5)) - 1);
+      } else if (!e.shiftKey && settings.privacyShortcut && e.code === 'KeyB') {
+        setPanelSetting('privacyBlur', !settings.privacyBlur);
+        toast(settings.privacyBlur ? 'Privacy blur on' : 'Privacy blur off');
+        handled = true;
       } else if (!e.shiftKey && settings.archiveShortcut && e.code === 'KeyA') {
         handled = openArchive();
       } else if (!e.shiftKey && settings.filterShortcuts && (e.code === 'PageUp' || e.code === 'PageDown')) {

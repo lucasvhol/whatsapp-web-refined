@@ -247,3 +247,29 @@ test('sliders name what 0 means instead of showing 0px', () => {
   assert.equal(root.querySelector('[data-for="listWidth"]').textContent, 'Default');
   assert.equal(root.querySelector('[data-for="maxContentWidth"]').textContent, '960px');
 });
+
+test('privacy blur: off by default, toggled by Alt+B, and nothing is revealed while idle', async () => {
+  const { w, store, errors } = boot();
+  const root = w.document.documentElement;
+  const css = () => w.document.getElementById('wa-refined').textContent;
+  page(w, '');
+  assert.ok(!root.hasAttribute('data-wr-private'));
+  assert.doesNotMatch(css(), /blur\(6px\)/);
+  const toggle = () => w.dispatchEvent(new w.KeyboardEvent('keydown', { code: 'KeyB', altKey: true }));
+  toggle();
+  assert.equal(root.getAttribute('data-wr-private'), 'on');
+  assert.match(css(), /html\[data-wr-private="on"\] [^{]*:hover/);
+  assert.equal(JSON.parse(store.get('wa-refined-settings')).privacyBlur, true);
+  toggle();
+  assert.ok(!root.hasAttribute('data-wr-private'));
+  assert.deepEqual(errors, []);
+});
+
+test('privacy blur starts on its own when idle and lifts on input', async () => {
+  const { w } = boot({ privacyIdle: 0.1 });
+  const root = w.document.documentElement;
+  await tick(250);
+  assert.equal(root.getAttribute('data-wr-private'), 'idle');
+  w.dispatchEvent(new w.Event('pointermove'));
+  assert.ok(!root.hasAttribute('data-wr-private'));
+});

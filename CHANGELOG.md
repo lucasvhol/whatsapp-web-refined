@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.17.0 - 2026-12-29
+
+### Added
+
+- **Privacy blur**, off by default: blurs chat names, message previews, profile photos, messages, and photos and videos, each with its own switch. Hover to reveal, toggle with **Alt+B**, or let the page blur itself after a while without input. Settings are in the new **Privacy** tab.
+
 ## 0.16.1 - 2026-12-29
 
 ### Fixed
