@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.18.0 - 2026-12-29
+
+### Added
+
+- **Light theme.** The palette follows the theme set in WhatsApp's own settings, light, dark or system, and each has its own colors.
+- **Theme presets** for dark and light.
+- **Colors for one chat**: accent, background and sent messages, in **Theme → This chat**.
+- **Focus mode** hides the chat list and the left bar with **Alt+Z**.
+- **Custom shortcuts** in the new **More** tab, which also refuses keys that are already taken.
+- **Export and import settings**, and an **Undo** button after a reset, an import or a preset.
+- **Reduced motion**, which follows the system setting by default.
+- **Custom CSS** box.
+
 ## 0.17.0 - 2026-12-29
 
 ### Added

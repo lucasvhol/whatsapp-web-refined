@@ -273,3 +273,127 @@ test('privacy blur starts on its own when idle and lifts on input', async () => 
   w.dispatchEvent(new w.Event('pointermove'));
   assert.ok(!root.hasAttribute('data-wr-private'));
 });
+
+const press = (w, code, mods = {}) => w.dispatchEvent(new w.KeyboardEvent('keydown', { code, key: code, cancelable: true, ...mods }));
+const panelOf = (w) => w.document.getElementById('wa-refined-panel').shadowRoot;
+const stored = (store) => JSON.parse(store.get('wa-refined-settings'));
+const CHAT = '<div id="app"><div><div id="side"></div></div><div id="main"><span data-testid="conversation-info-header-chat-title">Test chat</span></div></div>';
+
+test('the palette follows the theme WhatsApp itself uses', async () => {
+  const { w, commands } = boot({ lightBackground: '#fafafa' });
+  const css = () => w.document.getElementById('wa-refined').textContent;
+  const body = page(w, CHAT);
+  body.className = 'dark';
+  await tick();
+  assert.match(css(), /--WDS-surface-default: #0f1112/);
+  commands[0].fn();
+  body.className = '';
+  body.append(w.document.createElement('p'));
+  await tick();
+  assert.match(css(), /--WDS-surface-default: #fafafa/);
+  assert.equal(panelOf(w).querySelector('[data-chat-color="background"]').value, '#fafafa', 'an open panel follows');
+});
+
+test('a chat can have its own colors, stored without its name', async () => {
+  const { w, store, commands, errors } = boot();
+  page(w, CHAT).className = 'dark';
+  await tick();
+  commands[0].fn();
+  const input = panelOf(w).querySelector('[data-chat-color="accent"]');
+  input.value = '#ff0000';
+  input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const chatCss = () => w.document.getElementById('wa-refined-chat').textContent;
+  assert.match(chatCss(), /^#main \{[^]*--WDS-accent: #ff0000/);
+  assert.doesNotMatch(store.get('wa-refined-settings'), /Test chat/);
+  w.document.querySelector('#main span').textContent = 'Another chat';
+  await tick();
+  assert.equal(chatCss(), '');
+  w.document.querySelector('#main span').textContent = 'Test chat';
+  await tick();
+  assert.match(chatCss(), /#ff0000/);
+  assert.deepEqual(errors, []);
+});
+
+test('focus mode needs an open chat, and searching chats leaves it', async () => {
+  const { w } = boot();
+  const root = w.document.documentElement;
+  const body = page(w, '<div id="side"></div>');
+  press(w, 'KeyZ', { altKey: true });
+  assert.ok(!root.hasAttribute('data-wr-focus'));
+  body.innerHTML = CHAT;
+  press(w, 'KeyZ', { altKey: true });
+  assert.ok(root.hasAttribute('data-wr-focus'));
+  press(w, 'KeyK', { ctrlKey: true });
+  assert.ok(!root.hasAttribute('data-wr-focus'));
+});
+
+test('shortcuts can be changed, turned off and restored, and conflicts are refused', () => {
+  const { w, store, commands } = boot();
+  page(w, '');
+  commands[0].fn();
+  const btn = panelOf(w).getElementById('k-privacy');
+  const record = (code, mods) => { btn.click(); press(w, code, mods); };
+  record('KeyP', { altKey: true });
+  assert.equal(btn.textContent, 'Alt + P');
+  press(w, 'KeyB', { altKey: true });
+  assert.ok(!stored(store).privacyBlur, 'the old keys no longer work');
+  press(w, 'KeyP', { altKey: true });
+  assert.equal(stored(store).privacyBlur, true);
+  record('KeyZ', { altKey: true });
+  assert.match(panelOf(w).querySelector('.keys .note').textContent, /Already used/);
+  press(w, 'KeyQ');
+  assert.match(panelOf(w).querySelector('.keys .note').textContent, /Include Ctrl or Alt/);
+  press(w, 'Backspace');
+  assert.equal(btn.textContent, 'Off');
+  record('Enter');
+  assert.equal(btn.textContent, 'Alt + B');
+  assert.deepEqual(stored(store).shortcuts, {});
+});
+
+test('reset and presets can be undone', () => {
+  const { w, store, commands } = boot({ bubbleRadius: 3 });
+  page(w, '');
+  commands[0].fn();
+  const reset = panelOf(w).querySelector('.reset');
+  reset.click();
+  reset.click();
+  assert.equal(stored(store).bubbleRadius, 12);
+  panelOf(w).querySelector('.undo').click();
+  assert.equal(stored(store).bubbleRadius, 3);
+  panelOf(w).querySelectorAll('.preset')[1].click();
+  assert.equal(stored(store).background, '#000000');
+  assert.equal(stored(store).bubbleRadius, 3);
+  panelOf(w).querySelector('.undo').click();
+  assert.equal(stored(store).background, '#0f1112');
+});
+
+test('import keeps valid values and drops the rest', async () => {
+  const { w, store, commands } = boot();
+  page(w, '');
+  commands[0].fn();
+  const load = async (text) => {
+    const input = panelOf(w).querySelector('.backup input');
+    Object.defineProperty(input, 'files', { value: [{ text: async () => text }], configurable: true });
+    input.dispatchEvent(new w.Event('change'));
+    await tick(20);
+  };
+  await load('{"other":1}');
+  assert.match(panelOf(w).querySelector('.backup .note').textContent, /nothing changed/);
+  await load(JSON.stringify({ app: 'whatsapp-web-refined', format: 1, settings: {
+    background: 'red;} body{display:none', accent: '#123456', bubbleRadius: 9999, compactMessages: false, voiceRate: '"; }', sentStyle: 'tinted',
+    font: 'x; } * { display: none', shortcuts: { panel: 'KeyA' }, chatThemes: { abc: { dark: { accent: 'url(x)' } } }, unknown: 1,
+  } }));
+  const s = stored(store);
+  assert.deepEqual(
+    [s.background, s.accent, s.bubbleRadius, s.compactMessages, s.voiceRate, s.sentStyle, s.shortcuts, s.chatThemes, s.unknown],
+    ['#0f1112', '#123456', 12, false, null, 'tinted', {}, {}, undefined],
+  );
+  assert.doesNotMatch(s.font, /display/);
+});
+
+test('reduced motion and custom CSS', () => {
+  const { w } = boot({ motionMode: 'reduced', customCss: '#main { color: red' });
+  assert.ok(w.document.documentElement.hasAttribute('data-wr-still'));
+  assert.equal(w.document.getElementById('wa-refined-custom').textContent, '#main { color: red');
+  assert.doesNotMatch(w.document.getElementById('wa-refined').textContent, /color: red/);
+});
