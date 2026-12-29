@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web Refined
 // @namespace    https://github.com/lucasvhol
-// @version      0.17.0
+// @version      0.18.0
 // @description  A refined, faster-feeling WhatsApp Web: dark theme, bubble styling, Telegram-style layout and shortcuts, better media viewer and gallery, speed menus, smoother motion, all configurable from a native-looking settings page.
 // @author       lucasvhol
 // @license      MIT
@@ -84,6 +84,15 @@
     accent: '#21c063',
     bubbleIn: '#1b1e20',
     bubbleOut: '#163d31',
+    lightBackground: '#ffffff',   // the light set is used while WhatsApp itself is in light mode
+    lightText: '#111b21',
+    lightAccent: '#1daa61',
+    lightBubbleIn: '#ffffff',
+    lightBubbleOut: '#d9fdd3',
+    chatThemes: {},               // chat key (a hash of its title) -> { dark: {accent, background, bubbleOut}, light: {…} }
+    customCss: '',
+    shortcuts: {},                // action -> combo, only where it differs from ACTIONS; '' turns it off
+    motionMode: 'system',         // system | full | reduced
     wallpaperDoodles: 3.5,        // % opacity, 0 removes the layer entirely
     font: '"Segoe UI Variable Text", system-ui, sans-serif',
     fontCustom: '',
@@ -215,6 +224,27 @@
   const ICON_PLACES = new Set(['title', 'side', 'filters']);
   const VIEWER_TRIM = new Set(['wds-ic-chat', 'ic-grade', 'ic-push-pin', 'ic-mood']);
 
+  const MOTION_MODES = [['Follow the system', 'system'], ['Full', 'full'], ['Reduced', 'reduced']];
+  const COLOR_KEYS = ['background', 'text', 'accent', 'bubbleIn', 'bubbleOut'];
+  const lightKey = (key) => `light${key[0].toUpperCase()}${key.slice(1)}`;
+  // name, background, text, accent, received, sent
+  const PRESETS = {
+    dark: [
+      ['Refined', '#0f1112', '#e6e9eb', '#21c063', '#1b1e20', '#163d31'],
+      ['Black', '#000000', '#e8eaed', '#21c063', '#16181a', '#0f3d2c'],
+      ['Midnight', '#0f1626', '#e3e8f4', '#6ea8fe', '#1a2338', '#23406e'],
+      ['Nord', '#2e3440', '#e5e9f0', '#88c0d0', '#3b4252', '#40607a'],
+      ['Plum', '#1a1420', '#eee6f3', '#c792ea', '#271e30', '#4b2f63'],
+      ['Ember', '#171210', '#f0e8e3', '#f0935a', '#251d19', '#54301e'],
+    ],
+    light: [
+      ['Refined', '#ffffff', '#111b21', '#1daa61', '#ffffff', '#d9fdd3'],
+      ['Paper', '#faf6ee', '#2b2620', '#a8672a', '#fffdf8', '#f1e0c5'],
+      ['Sky', '#f5f9ff', '#14213a', '#1f6feb', '#ffffff', '#d6e7ff'],
+      ['Rose', '#fff7f9', '#33171f', '#c93a68', '#ffffff', '#ffdce6'],
+    ],
+  };
+
   const NAV_MODES = [['Visible', 'default'], ['Auto hide', 'autohide'], ['Hidden', 'hidden']];
   const FILTER_MODES = [['Pills', 'default'], ['Compact pills', 'compact'], ['Tabs', 'tabs'], ['Hidden', 'hidden']];
 
@@ -272,7 +302,7 @@
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const merged = { ...DEFAULTS, ...(parsed ?? {}) };
       if (merged.archiveMode === 'icon') merged.archiveMode = 'title'; // 0.4.0 value
-      if (!['theme', 'chat', 'sidebar', 'list', 'viewer', 'motion', 'privacy'].includes(merged.panelTab)) merged.panelTab = 'theme';
+      if (!['theme', 'chat', 'sidebar', 'list', 'viewer', 'motion', 'privacy', 'more'].includes(merged.panelTab)) merged.panelTab = 'theme';
       if (/^"Roboto Variable"/.test(merged.font)) merged.font = ''; // 0.5 "Roboto" was WA's own font
       if (merged.font === '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif') merged.font = DEFAULTS.font;
       return merged;
@@ -297,10 +327,18 @@
 
   /* ───────────────────────── stylesheet ───────────────────────── */
 
-  function themeTokens(s) {
+  // WhatsApp marks its dark theme with body.dark. Tokens this script does not set come from WhatsApp's own
+  // theme, so the palette has to match it instead of being a separate choice; see syncScheme().
+  let lightNow = false;
+  const withPalette = (s) =>
+    lightNow ? { ...s, ...Object.fromEntries(COLOR_KEYS.map((k) => [k, s[lightKey(k)]])) } : s;
+
+  // expects withPalette() settings
+  function themeTokens(s, selector = ':root') {
     const bg = s.background;
-    const elevated = mix(bg, '#ffffff', 0.04);
-    const elevatedEmph = mix(bg, '#ffffff', 0.075);
+    // raised surfaces get lighter on dark, and stay near white with slightly darker fields on light
+    const elevated = lightNow ? mix(bg, '#ffffff', 0.5) : mix(bg, '#ffffff', 0.04);
+    const elevatedEmph = lightNow ? mix(bg, s.text, 0.05) : mix(bg, '#ffffff', 0.075);
     const accentDeem = mix(s.accent, bg, 0.8);
 
     const t = {
@@ -316,8 +354,8 @@
       'surface-highlight': alpha(s.text, 0.06),
       'surface-pressed': alpha(s.text, 0.12),
       // chat
-      'systems-chat-background-wallpaper': mix(bg, '#000000', 0.3),
-      'systems-chat-foreground-wallpaper': alpha('#ffffff', s.wallpaperDoodles / 100),
+      'systems-chat-background-wallpaper': lightNow ? mix(bg, s.text, 0.06) : mix(bg, '#000000', 0.3),
+      'systems-chat-foreground-wallpaper': alpha(lightNow ? '#000000' : '#ffffff', s.wallpaperDoodles / 100),
       'systems-chat-surface-composer': elevatedEmph,
       'systems-chat-surface-tray': bg,
       'systems-bubble-surface-incoming': s.bubbleIn,
@@ -359,7 +397,7 @@
       `--bubble-meta: ${alpha(s.text, 0.55)} !important;`,
       `--bubble-meta-icon: ${alpha(s.text, 0.55)} !important;`,
     ];
-    return `:root {\n  ${[...wds, ...legacy].join('\n  ')}\n}`;
+    return `${selector} {\n  ${[...wds, ...legacy].join('\n  ')}\n}`;
   }
 
   function bubbleCss(s) {
@@ -383,13 +421,13 @@ ${C}[data-wr-tail="out"] > div:first-of-type { border-top-right-radius: ${r}px !
     const drop = SHADOWS[s.bubbleShadow] ?? [];
     const inShadow = [...(s.bubbleBorderIn > 0 ? [`inset 0 0 0 ${s.bubbleBorderIn}px ${line}`] : []), ...drop];
     let outBorder = s.bubbleBorderOut > 0 ? `inset 0 0 0 ${s.bubbleBorderOut}px ${line}` : null;
-    if (s.sentStyle === 'outlined') outBorder = `inset 0 0 0 ${Math.max(1.5, s.bubbleBorderOut)}px ${alpha(s.accent, 0.55)}`;
+    if (s.sentStyle === 'outlined') outBorder = `inset 0 0 0 ${Math.max(1.5, s.bubbleBorderOut)}px color-mix(in srgb, var(--WDS-accent) 55%, transparent)`;
     const outShadow = [...(outBorder ? [outBorder] : []), ...(s.sentStyle === 'outlined' ? [] : drop)];
     css.push(`${IN} { box-shadow: ${inShadow.join(', ') || 'none'} !important; }
 ${OUT} { box-shadow: ${outShadow.join(', ') || 'none'} !important; }`);
 
-    if (s.sentStyle === 'tinted') css.push(`${OUT} { background: ${alpha(s.accent, 0.14)} !important; }`);
-    if (s.sentStyle === 'outlined') css.push(`${OUT} { background: ${alpha(s.accent, 0.05)} !important; }`);
+    if (s.sentStyle === 'tinted') css.push(`${OUT} { background: color-mix(in srgb, var(--WDS-accent) 14%, transparent) !important; }`);
+    if (s.sentStyle === 'outlined') css.push(`${OUT} { background: color-mix(in srgb, var(--WDS-accent) 5%, transparent) !important; }`);
 
     if (s.messageFontSize && s.messageFontSize !== 13) {
       css.push(`#main [data-testid="selectable-text"] { font-size: ${s.messageFontSize}px !important; line-height: ${Math.round(s.messageFontSize * 1.45)}px !important; }`);
@@ -759,7 +797,17 @@ ${FRAME} [data-testid="cell-frame-secondary"] { justify-content: flex-end !impor
     return s.archiveMode;
   };
 
-  function buildCss(s) {
+  // Focus mode: the open chat alone. The list keeps its height and rows, so switching chats still works.
+  function focusCss() {
+    const F = 'html[data-wr-focus][data-wr-ui~="chat"]:not([data-wr-ui~="drawer"])';
+    return `
+${F} :is(${LIST_SEL}, ${DRAWER_LEFT}) { flex: 0 0 0 !important; width: 0 !important; min-width: 0 !important; overflow: hidden !important; visibility: hidden !important; }
+${F} ${LIST_SEL} [data-testid="icon-unread-count"], ${F} header[data-wr-navbar],
+${F} :is(#wr-archive, #wr-quickmenu, #wr-dock, #wr-grip-list) { display: none !important; }`;
+  }
+
+  function buildCss(settingsNow) {
+    const s = withPalette(settingsNow);
     const css = [];
 
     if (s.themeEnabled) css.push(themeTokens(s));
@@ -886,7 +934,8 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 }`);
     }
 
-    css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s), chatListCss(s), privacyCss(s));
+    css.push(archiveCss(s), quickMenuCss(s), viewerCss(s), panelsCss(s), chatListCss(s), privacyCss(s), focusCss());
+    css.push(`html[data-wr-still] :is(${INFO_OPEN}, [data-testid="media-hub-modal"], header[data-wr-navbar]) { animation: none !important; transition: none !important; }`);
     // double-click reply opens the message menu for a moment; keep it invisible
     css.push('html[data-wr-quiet] :is([role="menu"], [data-wr-menu-layer]) { opacity: 0 !important; }');
     css.push('html[data-wr-kbswitch] #pane-side [role="row"] * { outline: none !important; }');
@@ -929,10 +978,66 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 
   const styleEl = document.createElement('style');
   styleEl.id = 'wa-refined';
+  // separate sheets: a mistake in the custom CSS cannot break the script's own rules
+  const chatStyleEl = document.createElement('style');
+  chatStyleEl.id = 'wa-refined-chat';
+  const customStyleEl = document.createElement('style');
+  customStyleEl.id = 'wa-refined-custom';
+
+  /* reduced motion */
+  const systemReduced = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const still = () => settings.motionMode === 'reduced' || (settings.motionMode === 'system' && !!systemReduced?.matches);
+  const animate = (el, frames, options) => (still() ? null : el.animate(frames, options));
+  systemReduced?.addEventListener?.('change', () => applyStyles());
+
+  /* light or dark, following WhatsApp's own theme setting */
+  function syncScheme() {
+    const body = document.body;
+    // the class arrives while WhatsApp loads, so a missing one only counts once the chat list is there
+    const light = !!body && !body.classList.contains('dark') && !!document.getElementById('side');
+    if (light === lightNow) return;
+    lightNow = light;
+    applyStyles();
+    panelRoot?.refresh();
+  }
+
+  /* per-chat colors. WhatsApp exposes no chat id in the page, so a chat is known by its title; only a hash is stored. */
+  function hashText(text) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  }
+  let chatKey = null;
+  const scheme = () => (lightNow ? 'light' : 'dark');
+  const chatColors = () => (chatKey && settings.chatThemes[chatKey]?.[scheme()]) || null;
+  function applyChatTheme() {
+    const own = settings.themeEnabled ? chatColors() : null;
+    const css = own ? themeTokens({ ...withPalette(settings), ...own }, '#main') : '';
+    if (chatStyleEl.textContent !== css) chatStyleEl.textContent = css;
+  }
+  function syncChat() {
+    const title = document.querySelector('#main [data-testid="conversation-info-header-chat-title"]')?.textContent.trim();
+    const key = title ? hashText(title) : null;
+    if (key === chatKey) return;
+    chatKey = key;
+    applyChatTheme();
+    panelRoot?.renderChatColors();
+  }
+
   const applyStyles = () => {
     syncPrivacy(); // before the first paint, so nothing shows unblurred on load
     styleEl.textContent = buildCss(settings);
-    if (!styleEl.isConnected) document.documentElement.append(styleEl);
+    if (customStyleEl.textContent !== settings.customCss) customStyleEl.textContent = settings.customCss;
+    applyChatTheme();
+    document.documentElement.toggleAttribute('data-wr-still', still());
+    if (!styleEl.isConnected) document.documentElement.append(styleEl, chatStyleEl, customStyleEl);
     // microtasks: the first call happens before the rest of the script has run
     for (const sync of [syncPage, tagAllMessages, syncArchive, syncQuickMenu, syncDock, syncGrips, syncConversationAvatars]) queueMicrotask(sync);
   };
@@ -1012,6 +1117,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
 
     const on = {
       list: side,
+      chat: document.getElementById('main'),
       menu,
       hub,
       info: infoOpen,
@@ -1023,6 +1129,8 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
       unread: q('[data-wr-nav="chats"] > [data-navbar-item] + *'),
     };
     setAttr(document.documentElement, 'data-wr-ui', Object.keys(on).filter((k) => on[k]).join(' '));
+    syncChat();
+    syncScheme();
   }
 
   // One observer for the whole page. Its callback runs once per batch of DOM changes, before paint.
@@ -1096,6 +1204,10 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
       for (const anim of e.target.getAnimations()) {
         if (!(anim instanceof CSSAnimation) || anim.animationName !== e.animationName) continue;
         const kind = classify(anim);
+        if (still()) {
+          if ((kind.layout || kind.enter) && anim.effect.getComputedTiming().iterations === 1) anim.finish();
+          continue;
+        }
         if (kind.layout && settings.holdLayoutAnimations) {
           // only one-shot animations: holding a looping one would freeze it on its first frame
           if (anim.effect.getComputedTiming().iterations !== 1) continue;
@@ -1161,7 +1273,8 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     const tick = () => {
       const now = document.querySelector('[data-testid="media-zoomable"]');
       if (now && now !== before) {
-        now.animate(
+        animate(
+          now,
           [
             { opacity: 0, transform: `translateX(${dir * 32}px) scale(.985)` },
             { opacity: 1, transform: 'none' },
@@ -1225,7 +1338,7 @@ ${CHIP}[aria-pressed="true"] { box-shadow: inset 0 -2px var(--WDS-accent) !impor
     const lr = list.getBoundingClientRect();
     const ir = item.getBoundingClientRect();
     const left = list.scrollLeft + (ir.left - lr.left) + ir.width / 2 - list.clientWidth / 2;
-    list.scrollTo({ left, behavior: smooth ? 'smooth' : 'instant' });
+    list.scrollTo({ left, behavior: smooth && !still() ? 'smooth' : 'instant' });
   }
   const recenter = () => setTimeout(() => centerStrip(), 120);
 
@@ -1601,7 +1714,7 @@ button:hover { background: rgba(0,0,0,.75); }
       const bubble = row.querySelector('[data-testid="msg-container"]') ?? row;
       const sent = !!bubble.querySelector('[data-testid="msg-meta"] [aria-label]');
       bubble.style.transformOrigin = sent && settings.chatLayout !== 'onesided' ? 'bottom right' : 'bottom left';
-      bubble.animate(frames, { duration: 240, easing: ENTER_EASING });
+      animate(bubble, frames, { duration: 240, easing: ENTER_EASING });
     }
   }
 
@@ -1613,7 +1726,7 @@ button:hover { background: rgba(0,0,0,.75); }
     if (!p) return;
     panelOpenedAt = performance.now();
     if (settings.chatOpenAnim) {
-      p.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], {
+      animate(p, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], {
         duration: 220,
         easing: ENTER_EASING,
       });
@@ -1641,7 +1754,7 @@ button:hover { background: rgba(0,0,0,.75); }
       .filter(([, r]) => r.height > 0 && r.bottom > 0 && r.top < vh)
       .sort((a, b) => a[1].top - b[1].top)
       .slice(0, limit);
-    vis.forEach(([el], i) => el.animate(REVEAL, { duration: 240, delay: i * 18, easing: ENTER_EASING, fill: 'backwards' }));
+    vis.forEach(([el], i) => animate(el, REVEAL, { duration: 240, delay: i * 18, easing: ENTER_EASING, fill: 'backwards' }));
   }
 
   const ROWS = '[role="row"], [role="listitem"]';
@@ -1716,7 +1829,7 @@ button:hover { background: rgba(0,0,0,.75); }
       const cell = box.closest('[data-testid="media-album-grid-cell"], [data-testid="msg-container"]') ?? box;
       if (now - (cell.__wrRevealAt ?? -1e9) < 2000) return;
       cell.__wrRevealAt = now;
-      img.animate([{ filter: 'blur(12px) saturate(.7)', scale: '1.04' }, { filter: 'none', scale: '1' }], {
+      animate(img, [{ filter: 'blur(12px) saturate(.7)', scale: '1.04' }, { filter: 'none', scale: '1' }], {
         duration: 460,
         easing: ENTER_EASING,
       });
@@ -1732,7 +1845,8 @@ button:hover { background: rgba(0,0,0,.75); }
       if (sp.dataset?.testid !== 'loading-spinner' || !sp.closest('#main')) return;
       if (sp.__wrPopped) return;
       sp.__wrPopped = true;
-      (sp.closest('[data-testid="media-state-pending"]') ?? sp).animate(
+      animate(
+        sp.closest('[data-testid="media-state-pending"]') ?? sp,
         [{ opacity: 0, scale: '.6' }, { opacity: 1, scale: '1' }],
         { duration: 220, easing: ENTER_EASING },
       );
@@ -1749,7 +1863,7 @@ button:hover { background: rgba(0,0,0,.75); }
         q.__wrShown = true;
         // the preview sits in a wrapper that grows the composer; animate the wrapper so it all rises together
         const box = q.closest('footer > * > *') ?? q;
-        box.animate([{ opacity: 0, translate: '0 14px' }, { opacity: 1, translate: '0 0' }], {
+        animate(box, [{ opacity: 0, translate: '0 14px' }, { opacity: 1, translate: '0 0' }], {
           duration: 220,
           easing: ENTER_EASING,
         });
@@ -1965,7 +2079,7 @@ svg { width: 20px; height: 20px; fill: currentColor; }
     const n = host.shadowRoot.querySelector('.n');
     if (n.textContent !== count) n.textContent = count;
     const label = btn.querySelector(':scope > div > div:nth-child(2)')?.textContent.trim() || 'Archived';
-    host.shadowRoot.querySelector('button').title = `${label} (Alt+A)`;
+    host.shadowRoot.querySelector('button').title = `${label} (${keyLabel('archive')})`;
   }
   setInterval(syncArchive, 1500);
   document.addEventListener('click', () => setTimeout(syncArchive, 400), true);
@@ -2011,13 +2125,14 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     if (host.parentNode !== document.body) document.body.append(host);
     host.hidden = !chatListTitle();
     const btn = host.shadowRoot.querySelector('button');
+    btn.title = `WhatsApp Refined (${keyLabel('panel')})`;
     const open = String(panelVisible());
     if (btn.ariaExpanded !== open) btn.ariaExpanded = open;
   }
   setInterval(syncQuickMenu, 1500);
   // the panel also closes from its own buttons, Escape and Alt+Shift+W
   document.addEventListener('click', () => setTimeout(syncQuickMenu, 50), true);
-  document.addEventListener('keydown', (e) => (e.key === 'Escape' || e.code === 'KeyW') && setTimeout(syncQuickMenu, 50), true);
+  document.addEventListener('keydown', (e) => (e.key === 'Escape' || e.altKey || e.ctrlKey) && setTimeout(syncQuickMenu, 50), true);
 
   document.addEventListener(
     'transitionrun',
@@ -2046,21 +2161,32 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     ['viewer', 'Viewer'],
     ['motion', 'Motion'],
     ['privacy', 'Privacy'],
+    ['more', 'More'],
   ];
 
   const anyBorder = (s) => s.bubbleBorderIn > 0 || s.bubbleBorderOut > 0;
   const privacyOn = (s) => s.privacyBlur || s.privacyIdle > 0;
+  const darkColors = (s) => s.themeEnabled && !lightNow;
+  const lightColors = (s) => s.themeEnabled && lightNow;
   const dockOn = (s) => s.navMode === 'hidden' && s.navDock;
 
   const FIELDS = [
     { tab: 'theme', group: 'Colors' },
-    { key: 'themeEnabled', label: 'Refined dark theme', type: 'checkbox' },
-    { key: 'background', label: 'Background', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'text', label: 'Text', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'accent', label: 'Accent', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'bubbleIn', label: 'Received messages', type: 'color', when: (s) => s.themeEnabled },
-    { key: 'bubbleOut', label: 'Sent messages', type: 'color', when: (s) => s.themeEnabled },
+    { key: 'themeEnabled', label: 'Refined theme', hint: 'Light or dark follows the theme in WhatsApp\u2019s own settings, and each keeps its own colors', type: 'checkbox' },
+    { dynamic: 'presets', search: 'theme presets', when: (s) => s.themeEnabled },
+    { key: 'background', label: 'Background', type: 'color', when: darkColors },
+    { key: 'text', label: 'Text', type: 'color', when: darkColors },
+    { key: 'accent', label: 'Accent', type: 'color', when: darkColors },
+    { key: 'bubbleIn', label: 'Received messages', type: 'color', when: darkColors },
+    { key: 'bubbleOut', label: 'Sent messages', type: 'color', when: darkColors },
+    { key: 'lightBackground', label: 'Background', type: 'color', when: lightColors },
+    { key: 'lightText', label: 'Text', type: 'color', when: lightColors },
+    { key: 'lightAccent', label: 'Accent', type: 'color', when: lightColors },
+    { key: 'lightBubbleIn', label: 'Received messages', type: 'color', when: lightColors },
+    { key: 'lightBubbleOut', label: 'Sent messages', type: 'color', when: lightColors },
     { key: 'wallpaperDoodles', label: 'Wallpaper pattern', hint: 'The doodles behind the chat', type: 'range', min: 0, max: 12, step: 0.5, unit: '%', zero: 'Off', when: (s) => s.themeEnabled },
+    { tab: 'theme', group: 'This chat' },
+    { dynamic: 'chatcolors', search: 'this chat own colors accent wallpaper', when: (s) => s.themeEnabled },
     { tab: 'theme', group: 'Typography' },
     { key: 'font', label: 'Font', type: 'select', options: () => fontOptions() },
     { key: 'fontCustom', label: 'Font name', type: 'text', placeholder: 'e.g. Inter', sub: true, when: (s) => s.font === CUSTOM_FONT },
@@ -2094,8 +2220,8 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'voiceSpeedMenu', label: 'Speed menu', hint: 'Pick 0.5× to 3×, remembered between notes', type: 'checkbox' },
     { tab: 'chat', group: 'Shortcuts' },
     { key: 'dblClickReply', label: 'Double-click a message to reply', type: 'checkbox' },
-    { key: 'chatSwitchKeys', label: 'Switch chats', hint: 'Alt + \u2191 / \u2193', type: 'checkbox' },
-    { key: 'searchKeys', label: 'Search shortcuts', hint: 'Ctrl + K searches chats, Ctrl + F the open chat', type: 'checkbox' },
+    { key: 'chatSwitchKeys', label: 'Switch chats', hint: () => `${keyLabel('prevChat')} and ${keyLabel('nextChat')}`, type: 'checkbox' },
+    { key: 'searchKeys', label: 'Search shortcuts', hint: () => `${keyLabel('searchChats')} searches chats, ${keyLabel('searchInChat')} the open chat`, type: 'checkbox' },
     { key: 'fullDateTooltip', label: 'Full date on message times', hint: 'Shown when you hover the time', type: 'checkbox' },
 
     { tab: 'sidebar', group: 'Left bar' },
@@ -2124,10 +2250,10 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { tab: 'list', group: 'Filter chips' },
     { key: 'filterMode', label: 'Chip style', type: 'select', options: FILTER_MODES },
     { dynamic: 'chips', when: (s) => s.filterMode !== 'hidden' },
-    { key: 'filterShortcuts', label: 'Cycle filters', hint: 'Alt + PgUp / PgDn', type: 'checkbox' },
+    { key: 'filterShortcuts', label: 'Cycle filters', hint: () => `${keyLabel('prevFilter')} and ${keyLabel('nextFilter')}`, type: 'checkbox' },
     { tab: 'list', group: 'Archive' },
     { key: 'archiveMode', label: 'Archived chats button', type: 'select', options: ARCHIVE_MODES },
-    { key: 'archiveShortcut', label: 'Open archived with Alt + A', type: 'checkbox' },
+    { key: 'archiveShortcut', label: 'Shortcut for archived chats', hint: () => keyLabel('archive'), type: 'checkbox' },
     { tab: 'list', group: 'Top bar' },
     { key: 'titleMenuButton', label: 'Settings button beside the title', hint: 'A + that opens this panel', type: 'checkbox' },
 
@@ -2151,6 +2277,7 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'hubCaptionsOnHover', label: 'Captions on hover only', type: 'checkbox' },
 
     { tab: 'motion', group: 'Interface' },
+    { key: 'motionMode', label: 'Motion', hint: 'Reduced turns off this script\u2019s animations and skips WhatsApp\u2019s panel animations', type: 'select', options: MOTION_MODES },
     { key: 'listReveal', label: 'Cascade list changes', hint: 'Search results and filter switches', type: 'checkbox' },
     { key: 'mediaReveal', label: 'Sharpen photos as they load', type: 'checkbox' },
     { tab: 'motion', group: 'Performance' },
@@ -2164,13 +2291,20 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
     { key: 'privacyIdle', label: 'Blur when idle', hint: 'After this long without mouse or keyboard input', type: 'range', min: 0, max: 600, step: 15, unit: ' s', zero: 'Off' },
     { key: 'privacyHover', label: 'Reveal on hover', hint: 'Not while idle', type: 'checkbox', when: privacyOn },
     { key: 'privacyAmount', label: 'Strength', type: 'range', min: 3, max: 16, step: 1, unit: 'px', when: privacyOn },
-    { key: 'privacyShortcut', label: 'Toggle with Alt + B', type: 'checkbox' },
+    { key: 'privacyShortcut', label: 'Shortcut', hint: () => keyLabel('privacy'), type: 'checkbox' },
     { tab: 'privacy', group: 'What to blur' },
     { key: 'privacyNames', label: 'Chat names', type: 'checkbox', when: privacyOn },
     { key: 'privacyPreviews', label: 'Message previews in the list', type: 'checkbox', when: privacyOn },
     { key: 'privacyPhotos', label: 'Profile photos', type: 'checkbox', when: privacyOn },
     { key: 'privacyMessages', label: 'Messages', hint: 'The whole bubble, with any media in it', type: 'checkbox', when: privacyOn },
     { key: 'privacyMedia', label: 'Photos and videos', type: 'checkbox', when: privacyOn },
+
+    { tab: 'more', group: 'Shortcuts' },
+    { dynamic: 'keys', search: 'keyboard shortcuts keys focus mode' },
+    { tab: 'more', group: 'Backup' },
+    { dynamic: 'backup', search: 'export import settings backup' },
+    { tab: 'more', group: 'Custom CSS' },
+    { key: 'customCss', label: 'Your own rules', hint: 'Added after the script\u2019s styles. Only paste CSS you trust', type: 'textarea', placeholder: '#main { }' },
   ];
 
   const PANEL_CSS = `
@@ -2182,7 +2316,7 @@ button[aria-expanded="true"] svg { transform: rotate(45deg); }
   --dim: var(--WDS-content-deemphasized, rgba(230,233,235,.58)); --hover: var(--WDS-surface-highlight, rgba(255,255,255,.06));
   --field: var(--WDS-surface-elevated-emphasized, #242626);
   position: fixed; top: 16px; right: 16px; z-index: 2147483647;
-  width: 430px; max-width: calc(100vw - 32px); height: min(640px, calc(100vh - 32px));
+  width: 450px; max-width: calc(100vw - 32px); height: min(640px, calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 16px;
   box-shadow: 0 28px 70px -16px rgba(0,0,0,.65), 0 2px 10px rgba(0,0,0,.3);
@@ -2211,7 +2345,7 @@ h1 { flex: 1; font-size: 15px; font-weight: 600; margin: 0; white-space: nowrap;
 .search:focus { border-color: var(--accent); }
 .search::-webkit-search-cancel-button { filter: invert(1) opacity(.5); }
 nav { display: flex; gap: 2px; margin: 0 14px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
-nav button { all: unset; flex: 1; text-align: center; padding: 8px 6px 10px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--dim);
+nav button { all: unset; flex: 1; text-align: center; padding: 8px 4px 10px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--dim);
   white-space: nowrap; box-shadow: inset 0 -2px transparent; transition: color .15s, box-shadow .2s cubic-bezier(0.16, 1, 0.3, 1); }
 nav button:hover { color: var(--fg); }
 nav button[aria-selected="true"] { color: var(--fg); box-shadow: inset 0 -2px var(--accent); }
@@ -2254,9 +2388,26 @@ select { appearance: none; max-width: 196px; height: 32px; padding: 0 30px 0 10p
   background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23aab' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") right 6px center / 18px no-repeat;
   color: inherit; font: inherit; text-overflow: ellipsis; cursor: pointer; outline: none; }
 select:focus { border-color: var(--accent); }
-option { background: #1d1f1f; color: #e6e9eb; }
+option { background: var(--card); color: var(--fg); }
 .val { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12.5px; white-space: nowrap; }
 input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+textarea { grid-column: 1 / -1; width: 100%; min-height: 130px; margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px solid transparent; resize: vertical;
+  background: var(--field); color: inherit; font: 12.5px/1.5 ui-monospace, Consolas, monospace; outline: none; tab-size: 2; }
+textarea:focus { border-color: var(--accent); }
+.btn { all: unset; box-sizing: border-box; min-height: 32px; padding: 6px 12px; border-radius: 8px; background: var(--field); cursor: pointer; text-align: center; font-size: 13px; }
+.btn:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn.rec { box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+.note { color: var(--dim); font-size: 12.5px; line-height: 1.4; padding: 8px 0 10px; }
+.presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 4px 0 14px; }
+.presets[hidden] { display: none; }
+.preset { all: unset; box-sizing: border-box; display: grid; gap: 6px; padding: 10px; border-radius: 10px; cursor: pointer; font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--line); }
+.preset:hover, .preset:focus-visible, .preset[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.preset i { display: flex; gap: 4px; }
+.preset b { width: 14px; height: 14px; border-radius: 50%; }
+.backup .btns { display: flex; gap: 8px; padding: 4px 0 6px; }
+[hidden] { display: none !important; } /* beats the display that button resets set */
+.panel.still, .panel.still * { animation: none !important; transition: none !important; }
 .empty { color: var(--dim); text-align: center; padding: 32px 0; }
 .stats { color: var(--dim); font-size: 12px; padding: 10px 0; }
 footer { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px 14px 18px; gap: 8px; color: var(--dim); font-size: 12px;
@@ -2274,6 +2425,11 @@ footer button:hover { background: var(--hover); }
       const opts = typeof f.options === 'function' ? f.options() : f.options;
       for (const [name, value] of opts) input.append(new Option(name, value));
       input.value = settings[f.key];
+    } else if (f.type === 'textarea') {
+      input = document.createElement('textarea');
+      input.value = settings[f.key];
+      input.spellcheck = false;
+      if (f.placeholder) input.placeholder = f.placeholder;
     } else {
       input = document.createElement('input');
       input.type = f.type;
@@ -2286,6 +2442,9 @@ footer button:hover { background: var(--hover); }
     input.dataset.key = f.key;
     return input;
   }
+
+  // hints that name a shortcut are functions, because shortcuts can be changed
+  const hintOf = (f) => (typeof f.hint === 'function' ? f.hint() : f.hint ?? '');
 
   function renderRow(f) {
     if (f.dynamic) {
@@ -2301,7 +2460,7 @@ footer button:hover { background: var(--hover); }
     if (f.hint) {
       const hint = document.createElement('span');
       hint.className = 'hint';
-      hint.textContent = f.hint;
+      hint.textContent = hintOf(f);
       label.append(hint);
     }
     row.append(label, makeInput(f));
@@ -2341,7 +2500,7 @@ footer button:hover { background: var(--hover); }
 <input class="search" type="search" placeholder="Search settings" aria-label="Search settings"></div>
 <nav role="tablist">${TABS.map(([id, name]) => `<button role="tab" data-tab-btn="${id}">${name}</button>`).join('')}</nav>
 <div class="body"></div>
-<footer><span>Alt + Shift + W opens and closes this panel</span><button class="reset">Reset all</button></footer>`;
+<footer><span class="footnote"></span><button class="undo" hidden>Undo</button><button class="reset">Reset all</button></footer>`;
 
     // tabs > groups > rows; rows keep a reference to their field for filtering
     const body = panel.querySelector('.body');
@@ -2374,15 +2533,28 @@ footer button:hover { background: var(--hover); }
     root.append(style, panel);
 
     const search = panel.querySelector('.search');
+    const footNote = panel.querySelector('.footnote');
+    const undoBtn = panel.querySelector('.undo');
+    undoBtn.hidden = !undoState;
+    undoBtn.addEventListener('click', () => undoState && replaceSettings(undoState, false));
+    renderKeys(panel.querySelector('.keys'), refresh);
+    renderBackup(panel.querySelector('.backup'));
+    root.renderChatColors = () => renderChatColors(panel.querySelector('.chatcolors'));
+    root.renderChatColors();
 
     function refresh() {
-      panel.style.setProperty('--accent', settings.accent || '#21c063');
+      panel.style.setProperty('--accent', withPalette(settings).accent || '#21c063');
+      panel.classList.toggle('still', still());
+      footNote.textContent = `${keyLabel('panel')} opens and closes this panel`;
+      renderPresets(panel.querySelector('.presets'));
+      root.renderChatColors(); // its swatches start from the general colors
       for (const r of panel.querySelectorAll('input[type="range"]')) paintRange(r);
       const q = search.value.trim().toLowerCase();
       panel.classList.toggle('searching', !!q);
       for (const [f, el] of rows) {
         const relevant = !f.when || f.when(settings);
-        const text = f.dynamic ? (f.dynamic === 'chips' ? 'hide filter chip ' + el.textContent : '') : f.label + ' ' + (f.hint ?? '');
+        const text = f.dynamic ? (f.dynamic === 'chips' ? 'hide filter chip ' + el.textContent : f.search ?? '') : f.label + ' ' + hintOf(f);
+        if (typeof f.hint === 'function') el.querySelector('.hint').textContent = hintOf(f);
         el.hidden = !relevant || (q && !text.toLowerCase().includes(q));
       }
       for (const g of body.querySelectorAll('.group')) {
@@ -2409,7 +2581,13 @@ footer button:hover { background: var(--hover); }
     let frame = 0;
     panel.addEventListener('input', (e) => {
       const el = e.target;
-      if (el === search) return;
+      if (el === search || el.type === 'file') return;
+      // undo restores a whole snapshot, so it would drop edits made after it
+      dropUndo();
+      if (el.dataset?.chatColor) {
+        setChatColor(el.dataset.chatColor, el.value);
+        return;
+      }
       if (el.dataset?.chip) {
         const set = new Set(settings.hiddenFilters);
         el.checked ? set.add(el.dataset.chip) : set.delete(el.dataset.chip);
@@ -2452,12 +2630,7 @@ footer button:hover { background: var(--hover); }
         return;
       }
       clearTimeout(armed);
-      settings = { ...DEFAULTS };
-      save(settings);
-      applyStyles();
-      host.remove();
-      panelRoot = null;
-      togglePanel(true);
+      replaceSettings({ ...DEFAULTS, panelTab: settings.panelTab });
     });
     panel.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -2477,12 +2650,245 @@ footer button:hover { background: var(--hover); }
     return root;
   }
 
+  // Swaps in a whole settings object (reset, import, preset, undo) and rebuilds the panel around it.
+  let undoState = null;
+  function dropUndo() {
+    undoState = null;
+    const btn = panelRoot?.querySelector('.undo');
+    if (btn) btn.hidden = true;
+  }
+  function replaceSettings(next, canUndo = true) {
+    undoState = canUndo ? settings : null;
+    settings = next;
+    save(settings);
+    applyStyles();
+    const host = panelRoot?.host;
+    if (!host) return;
+    const mode = host.dataset.mode ?? 'floating';
+    const scroll = panelRoot.querySelector('.body').scrollTop;
+    recording = null;
+    host.remove();
+    panelRoot = null;
+    togglePanel(true, mode);
+    panelRoot.querySelector('.body').scrollTop = scroll;
+  }
+
+  function button(text, onClick, className = 'btn') {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = className;
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function note(text) {
+    const n = document.createElement('div');
+    n.className = 'note';
+    n.textContent = text;
+    return n;
+  }
+
+  /** Swatches for the current scheme. */
+  function renderPresets(box) {
+    const now = withPalette(settings);
+    box.replaceChildren(
+      ...PRESETS[scheme()].map(([name, ...colors]) => {
+        const b = button(name, () => {
+          const entries = COLOR_KEYS.map((k, i) => [lightNow ? lightKey(k) : k, colors[i]]);
+          replaceSettings({ ...settings, ...Object.fromEntries(entries) });
+        }, 'preset');
+        b.setAttribute('aria-pressed', String(COLOR_KEYS.every((k, i) => now[k] === colors[i])));
+        const dots = document.createElement('i');
+        for (const c of [colors[0], colors[3], colors[4], colors[2]]) {
+          const dot = document.createElement('b');
+          dot.style.cssText = `background: ${c}; box-shadow: 0 0 0 1px rgba(128, 128, 128, .5)`;
+          dots.append(dot);
+        }
+        b.prepend(dots);
+        return b;
+      }),
+    );
+  }
+
+  const CHAT_COLORS = [['accent', 'Accent'], ['background', 'Background and wallpaper'], ['bubbleOut', 'Sent messages']];
+  function setChatColor(key, value) {
+    if (!chatKey) return;
+    const mine = settings.chatThemes[chatKey] ?? {};
+    const colors = { ...mine[scheme()], [key]: value };
+    settings = { ...settings, chatThemes: { ...settings.chatThemes, [chatKey]: { ...mine, [scheme()]: colors } } };
+    save(settings);
+    applyChatTheme();
+    panelRoot.querySelector('.chatcolors .btn').hidden = false;
+  }
+  function renderChatColors(box) {
+    if (!chatKey) {
+      box.replaceChildren(note('Open a chat to give it its own colors.'));
+      return;
+    }
+    const own = chatColors();
+    const now = { ...withPalette(settings), ...own };
+    const rows = CHAT_COLORS.map(([key, name]) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('label');
+      label.htmlFor = `chat-${key}`;
+      label.textContent = name;
+      const input = document.createElement('input');
+      input.type = 'color';
+      input.id = `chat-${key}`;
+      input.value = now[key];
+      input.dataset.chatColor = key;
+      row.append(label, input);
+      return row;
+    });
+    const clear = button('Use the general colors', () => {
+      const { [chatKey]: mine, ...rest } = settings.chatThemes;
+      const { [scheme()]: _, ...other } = mine ?? {};
+      settings = { ...settings, chatThemes: Object.keys(other).length ? { ...rest, [chatKey]: other } : rest };
+      save(settings);
+      dropUndo();
+      applyChatTheme();
+      renderChatColors(box);
+    });
+    clear.hidden = !own;
+    box.replaceChildren(...rows, clear, note('Applies only to the chat open now. If the chat is renamed, set them again.'));
+  }
+
+  /** One button per action; clicking it records the next key press (see the keydown handler). */
+  let recording = null;
+  function renderKeys(box, refresh) {
+    const help = note('');
+    const say = (text) => (help.textContent = text ?? 'Click a shortcut and press the new keys. Backspace turns it off, Enter restores the default, Esc cancels.');
+    say();
+    const rows = ACTIONS.map((a) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('label');
+      label.textContent = a.name;
+      label.htmlFor = `k-${a.id}`;
+      const b = button(keyLabel(a.id), () => {
+        recording?.stop();
+        b.textContent = 'Press keys…';
+        b.classList.add('rec');
+        const stop = () => {
+          b.textContent = keyLabel(a.id);
+          b.classList.remove('rec');
+          recording = null;
+        };
+        recording = {
+          stop,
+          key(e) {
+            if (/^(Control|Alt|Shift|Meta|AltGraph)$/.test(e.key)) return;
+            const combo = comboOf(e);
+            const set = (value) => {
+              const { [a.id]: _, ...rest } = settings.shortcuts;
+              settings = { ...settings, shortcuts: value === a.combo ? rest : { ...rest, [a.id]: value } };
+              save(settings);
+              dropUndo();
+              stop();
+              say();
+              refresh();
+              syncArchive();
+              syncQuickMenu();
+            };
+            if (combo === 'Escape') return stop();
+            if (combo === 'Backspace') return set('');
+            const next = combo === 'Enter' ? a.combo : combo;
+            const problem = comboProblem(next, a.id);
+            if (problem) return say(problem);
+            set(next);
+          },
+        };
+      });
+      b.id = `k-${a.id}`;
+      b.addEventListener('blur', () => recording && b.classList.contains('rec') && recording.stop());
+      row.append(label, b);
+      return row;
+    });
+    box.replaceChildren(...rows, help);
+  }
+
+  function renderBackup(box) {
+    const status = note('Saves every option to a file, including colors for single chats. Chat names are stored only as a hash.');
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = 'application/json,.json';
+    file.hidden = true;
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        const clean = data?.app === EXPORT_APP ? sanitizeSettings(data.settings) : null;
+        if (!clean) throw new Error('not an export');
+        replaceSettings({ ...DEFAULTS, ...clean, panelTab: 'more' });
+      } catch {
+        status.textContent = 'That file is not a WhatsApp Refined export, so nothing changed.';
+      }
+    });
+    const btns = document.createElement('div');
+    btns.className = 'btns';
+    btns.append(
+      button('Export settings', () => {
+        const url = URL.createObjectURL(new Blob([exportSettings()], { type: 'application/json' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'whatsapp-refined-settings.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }),
+      button('Import settings', () => file.click()),
+    );
+    box.replaceChildren(btns, file, status);
+  }
+
+  const EXPORT_APP = 'whatsapp-web-refined';
+  const exportSettings = () => JSON.stringify({ app: EXPORT_APP, format: 1, settings }, null, 2);
+
+  // Values from a file end up in the stylesheet, so each one is checked against what its field allows.
+  // Anything unknown or invalid is left out and keeps its default.
+  function sanitizeSettings(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+    const isRate = (v) => typeof v === 'number' && v >= 0.25 && v <= 4;
+    const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const special = {
+      font: (v) => typeof v === 'string' && !/[;{}<>\\]/.test(v),
+      hiddenFilters: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string' && /^[\w-]+$/.test(id)),
+      videoVolume: (v) => v === null || (typeof v === 'number' && v >= 0 && v <= 1),
+      videoRate: isRate,
+      voiceRate: (v) => v === null || isRate(v),
+      shortcuts: (v) => isObj(v) && Object.entries(v).every(([id, c]) => ACTIONS.some((a) => a.id === id) && typeof c === 'string' && (c === '' || !comboProblem(c))),
+      chatThemes: (v) =>
+        isObj(v) &&
+        Object.entries(v).every(([k, t]) => /^[a-z0-9]+$/.test(k) && isObj(t) && Object.entries(t).every(([m, colors]) => /^(dark|light)$/.test(m) && isObj(colors) && Object.entries(colors).every(([c, x]) => CHAT_COLORS.some(([id]) => id === c) && isHex(x)))),
+    };
+    const out = {};
+    for (const key of Object.keys(DEFAULTS)) {
+      if (!Object.hasOwn(raw, key)) continue;
+      const v = raw[key];
+      const f = FIELDS.find((x) => x.key === key);
+      const ok = special[key]
+        ? special[key](v)
+        : f?.type === 'color' ? isHex(v)
+        : f?.type === 'checkbox' ? typeof v === 'boolean'
+        : f?.type === 'range' ? typeof v === 'number' && v >= f.min && v <= f.max
+        : f?.type === 'select' ? f.options.some(([, o]) => o === v)
+        : f ? typeof v === 'string'
+        : false;
+      if (ok) out[key] = v;
+    }
+    return out;
+  }
+
   // mode: 'floating' (Alt+Shift+W, top right) or 'docked' (a page inside WA's settings column)
   function togglePanel(force, mode = 'floating') {
     panelRoot ??= buildPanel();
     const panel = panelRoot.querySelector('.panel');
     const show = force ?? panel.hidden;
     panel.hidden = !show;
+    if (!show) recording?.stop();
     if (show) {
       panelRoot.host.dataset.mode = mode;
       panel.classList.toggle('docked', mode === 'docked');
@@ -2899,50 +3305,81 @@ button.unread .dot { display: block; }
     chips[(i + dir + chips.length) % chips.length].click();
   }
 
+  function toggleFocusMode(force) {
+    const root = document.documentElement;
+    if (force === undefined && !document.getElementById('main')) return false; // nothing to focus on
+    const on = root.toggleAttribute('data-wr-focus', force);
+    if (force === undefined) toast(on ? `Focus mode on, ${keyLabel('focus')} to leave` : 'Focus mode off');
+    return true;
+  }
+
+  function togglePrivacy() {
+    setPanelSetting('privacyBlur', !settings.privacyBlur);
+    toast(settings.privacyBlur ? 'Privacy blur on' : 'Privacy blur off');
+    return true;
+  }
+
+  // Shortcuts that can be changed. `setting` is the switch that turns the action's keys off as a group.
+  // `run` returns false when there was nothing to do, and the key then goes on to WhatsApp and the browser.
+  const ACTIONS = [
+    { id: 'panel', name: 'Open these settings', combo: 'Alt+Shift+KeyW', run: () => (togglePanel(), true) },
+    { id: 'focus', name: 'Focus mode (hide the chat list)', combo: 'Alt+KeyZ', run: () => toggleFocusMode() },
+    { id: 'privacy', name: 'Privacy blur', combo: 'Alt+KeyB', setting: 'privacyShortcut', run: togglePrivacy },
+    { id: 'searchChats', name: 'Search chats', combo: 'Ctrl+KeyK', setting: 'searchKeys', run: () => (toggleFocusMode(false), focusChatSearch()) },
+    { id: 'searchInChat', name: 'Search in the open chat', combo: 'Ctrl+KeyF', setting: 'searchKeys', run: openMessageSearch },
+    { id: 'prevChat', name: 'Previous chat', combo: 'Alt+ArrowUp', setting: 'chatSwitchKeys', run: () => switchChat(-1) },
+    { id: 'nextChat', name: 'Next chat', combo: 'Alt+ArrowDown', setting: 'chatSwitchKeys', run: () => switchChat(1) },
+    { id: 'archive', name: 'Archived chats', combo: 'Alt+KeyA', setting: 'archiveShortcut', run: openArchive },
+    { id: 'prevFilter', name: 'Previous filter', combo: 'Alt+PageUp', setting: 'filterShortcuts', run: () => (cycleFilter(-1), true) },
+    { id: 'nextFilter', name: 'Next filter', combo: 'Alt+PageDown', setting: 'filterShortcuts', run: () => (cycleFilter(1), true) },
+  ];
+  const comboFor = (id) => settings.shortcuts[id] ?? ACTIONS.find((a) => a.id === id).combo;
+  // physical keys (e.code), so shortcuts stay put on any keyboard layout; Cmd counts as Ctrl
+  const comboOf = (e) => [(e.ctrlKey || e.metaKey) && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.code].filter(Boolean).join('+');
+  const KEY_NAMES = { ArrowUp: '\u2191', ArrowDown: '\u2193', ArrowLeft: '\u2190', ArrowRight: '\u2192', PageUp: 'PgUp', PageDown: 'PgDn' };
+  function keyLabel(id) {
+    const combo = comboFor(id);
+    return combo ? combo.split('+').map((k) => KEY_NAMES[k] ?? k.replace(/^(Key|Digit)/, '')).join(' + ') : 'Off';
+  }
+  // why a combo cannot be used, or null
+  function comboProblem(combo, id = null) {
+    const parts = combo.split('+');
+    const key = parts.pop();
+    if (!/^\w+$/.test(key) || parts.some((m) => !['Ctrl', 'Alt', 'Shift'].includes(m))) return 'That key cannot be used.';
+    if (!parts.includes('Ctrl') && !parts.includes('Alt') && !/^F\d+$/.test(key)) return 'Include Ctrl or Alt, so it does not fire while you type.';
+    if (/^Ctrl\+Key[ACVXYZ]$/.test(combo)) return 'That one is needed for editing text.';
+    if (/^Alt\+Digit[1-7]$/.test(combo)) return 'Alt + 1 to 7 switch sections of the left bar.';
+    const taken = id && ACTIONS.find((a) => a.id !== id && comboFor(a.id) === combo);
+    return taken ? `Already used by \u201c${taken.name}\u201d.` : null;
+  }
+
   window.addEventListener(
     'keydown',
     (e) => {
-      if (viewerKey(e)) {
+      const swallow = () => {
         e.preventDefault();
         e.stopPropagation();
+      };
+      if (recording) {
+        swallow();
+        recording.key(e);
         return;
       }
-      if (settings.searchKeys && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
-        if ((e.code === 'KeyK' && focusChatSearch()) || (e.code === 'KeyF' && openMessageSearch())) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+      if (viewerKey(e)) return swallow();
+      const combo = comboOf(e);
+      const digit = /^Alt\+Digit([1-7])$/.exec(combo);
+      if (digit && settings.navShortcuts) {
+        toggleFocusMode(false);
+        if (clickNav(Number(digit[1]) - 1)) swallow();
         return;
       }
-      if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      let handled = false;
-      if (!e.shiftKey && settings.chatSwitchKeys && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
-        handled = switchChat(e.code === 'ArrowDown' ? 1 : -1);
-      } else
-      if (e.shiftKey && e.code === 'KeyW') {
-        togglePanel();
-        handled = true;
-      } else if (!e.shiftKey && settings.navShortcuts && /^Digit[1-7]$/.test(e.code)) {
-        handled = clickNav(Number(e.code.slice(5)) - 1);
-      } else if (!e.shiftKey && settings.privacyShortcut && e.code === 'KeyB') {
-        setPanelSetting('privacyBlur', !settings.privacyBlur);
-        toast(settings.privacyBlur ? 'Privacy blur on' : 'Privacy blur off');
-        handled = true;
-      } else if (!e.shiftKey && settings.archiveShortcut && e.code === 'KeyA') {
-        handled = openArchive();
-      } else if (!e.shiftKey && settings.filterShortcuts && (e.code === 'PageUp' || e.code === 'PageDown')) {
-        cycleFilter(e.code === 'PageDown' ? 1 : -1);
-        handled = true;
-      }
-      if (handled) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      const action = ACTIONS.find((a) => comboFor(a.id) === combo && (!a.setting || settings[a.setting]));
+      if (action?.run()) swallow();
     },
     true,
   );
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('Settings (Alt+Shift+W)', () => togglePanel(true));
+    GM_registerMenuCommand('Settings', () => togglePanel(true));
   }
 })();
